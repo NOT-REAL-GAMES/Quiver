@@ -2331,6 +2331,13 @@ void R_RenderView (
 		Task_AddDependency (draw_alpha_entities_task, update_lightmaps_task);
 		Task_AddDependency (flush_dlights_task, update_lightmaps_task);
 		Task_AddDependency (update_lightmaps_task, draw_done_task);
+		/* Both read this frame's Radiance publication to decide whether their
+		 * classic work is read at all; prepare it before they look. */
+		if (prepare_radiance != INVALID_TASK_HANDLE)
+		{
+			Task_AddDependency (prepare_radiance, build_tlas_task);
+			Task_AddDependency (prepare_radiance, update_lightmaps_task);
+		}
 
 		if (r_showtris.value)
 		{

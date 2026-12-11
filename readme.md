@@ -26,6 +26,8 @@ Improvements over QuakeSpasm include:
 
 This checkout also includes an [experimental BSP meshlet renderer](docs/bsp-meshlets.md). Use `r_meshlets 3` to try the experimental Vulkan mesh-shader path and `meshlet_stats` to see the active path.
 
+On a handheld such as a Steam Deck, run `quality_preset deck` for a saved set of settings that keeps the lighting and effects but makes their internals cheaper. See [frame rate on a small machine](docs/performance.md).
+
 The [in-engine map editor](docs/map-editor.md) edits source maps and compiles a playtest without leaving the game.
 
 [First-person body motion](docs/view-motion.md) adds breathing that quickens with exertion and footfall-linked head movement. Use `v_bodymotion 0` for the classic view bob, or `cl_bob 0` for a still view.

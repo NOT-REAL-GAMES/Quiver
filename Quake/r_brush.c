@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "r_kru.h"
 #include "radiance_graphics.h"
+#include "radiance_runtime.h"
 #include "openpbr.h"
 #include "radiance_receiver_capture.h"
 #include "bsp_meshlet.h"
@@ -3862,6 +3863,12 @@ R_BuildTopLevelAccelerationStructure
 */
 void R_BuildTopLevelAccelerationStructure (void *unused)
 {
+	/* The classic lightmap shadows read this structure; the debug ray view can
+	 * also show it. While Radiance draws the world, its own scene traces those
+	 * shadows, so updating this one is work whose result is not used by the
+	 * frame. The debug view keeps the last built state. */
+	if (R_RadianceActive ())
+		return;
 	if (bmodel_tlas == VK_NULL_HANDLE)
 		return;
 
@@ -4656,11 +4663,24 @@ static void R_IndirectComputeDispatch (cb_context_t *cbx)
 	R_EndDebugUtilsLabel (cbx);
 }
 
-/*
-=============
-R_UpdateLightmapsAndIndirect
-=============
-*/
+/* While Radiance draws the world, the classic lightmaps are not read. Blocks
+ * that held a dynamic light when it took over can keep that light in the
+ * texture. Mark them for a full update before the classic path reads them
+ * again; the update below then clears the light and its shadow. */
+static void R_ForceLightmapRefresh (void)
+{
+	for (int i = 0; i < lightmap_count; ++i)
+	{
+		struct lightmap_s *lm = &lightmaps[i];
+		qboolean			active = false;
+		for (int y = 0; y < LMBLOCK_HEIGHT / LM_CULL_BLOCK_H; ++y)
+			for (int x = 0; x < LMBLOCK_WIDTH / LM_CULL_BLOCK_W; ++x)
+				active |= lm->active_dlights[y][x] != 0;
+		if (active)
+			lm->modified[0] |= 1u;
+	}
+}
+
 // A previously invisible atlas can retain stale dynamic-light blocks even
 // after the global list has become empty. Check those blocks as well as the
 // folded style mask before skipping the full per-block update.
@@ -4687,9 +4707,37 @@ static qboolean R_IndependentLightmapUnchanged (const struct lightmap_s *lm, uin
 	return memcmp (lm->active_dlights, no_active_lights, sizeof (lm->active_dlights)) == 0;
 }
 
+/*
+=============
+R_UpdateLightmapsAndIndirect
+=============
+*/
 void R_UpdateLightmapsAndIndirect (void *unused)
 {
-	cb_context_t *cbx = &vulkan_globals.primary_cb_contexts[PCBX_UPDATE_LIGHTMAPS];
+	static qboolean			 paused_for_radiance;
+	static lm_compute_light_t cached_dlights[MAX_DLIGHTS];
+	static int				  num_cached_dlights;
+	cb_context_t			 *cbx = &vulkan_globals.primary_cb_contexts[PCBX_UPDATE_LIGHTMAPS];
+
+	/* Radiance does not read the lightmaps, but the indirect draw buffers and
+	 * the meshlet work still feed the world draw. Keep those dispatched and
+	 * keep the shared double-buffer index moving; leave only the lightmap work
+	 * for the classic path. The cached light list belongs to that path, so it
+	 * starts afresh when the classic path returns. */
+	if (R_RadianceActive ())
+	{
+		paused_for_radiance = true;
+		R_IndirectComputeDispatch (cbx);
+		current_compute_buffer_index = (current_compute_buffer_index + 1) % 2;
+		return;
+	}
+	if (paused_for_radiance)
+	{
+		paused_for_radiance = false;
+		num_cached_dlights = 0;
+		R_ForceLightmapRefresh ();
+	}
+
 	R_BeginDebugUtilsLabel (cbx, "Update Lightmaps");
 
 	for (int i = 0; i < MAX_LIGHTSTYLES; ++i)
@@ -4697,9 +4745,6 @@ void R_UpdateLightmapsAndIndirect (void *unused)
 		float *style = lightstyles_scales_buffer_mapped + i + (current_compute_buffer_index * MAX_LIGHTSTYLES);
 		*style = (float)d_lightstylevalue[i] / 256.0f;
 	}
-
-	static lm_compute_light_t cached_dlights[MAX_DLIGHTS];
-	static int				  num_cached_dlights;
 
 	memcpy (
 		lights_buffer_mapped + (current_compute_buffer_index * MAX_DLIGHTS * 2) + MAX_DLIGHTS, cached_dlights,

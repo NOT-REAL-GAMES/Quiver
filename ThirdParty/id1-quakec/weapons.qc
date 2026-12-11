@@ -40,6 +40,7 @@ void() W_Precache =
 	precache_sound ("weapons/grenade.wav");	// grenade launcher
 	precache_sound ("weapons/bounce.wav");		// grenade bounce
 	precache_sound ("weapons/shotgn2.wav");	// super shotgun
+	precache_model ("progs/glock.mdx");
 };
 
 float() crandom =
@@ -1021,7 +1022,7 @@ void() W_SetCurrentAmmo =
 	else if (self.weapon == IT_SHOTGUN)
 	{
 		self.currentammo = self.ammo_shells;
-		self.weaponmodel = "progs/v_shot.mdl"; /* the Glock, until it has its own model */
+		self.weaponmodel = "progs/glock.mdx"; /* the Glock, until it has its own model */
 		self.weaponframe = 0;
 		self.items = self.items | IT_SHELLS;
 	}

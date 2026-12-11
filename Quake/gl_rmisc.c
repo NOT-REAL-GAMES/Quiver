@@ -84,6 +84,16 @@ extern cvar_t r_meshlets, r_meshlet_occlusion, r_meshlet_occlusion_stats, r_mesh
 extern cvar_t r_tasks;
 extern cvar_t r_parallelmark;
 
+/* Settings that the quality presets below move, from the modules that own them. */
+extern cvar_t vid_fsaa, vid_fsaamode;
+extern cvar_t r_tent;
+extern cvar_t r_clouds, r_clouds_looks;
+extern cvar_t r_dof, r_dof_rings;
+extern cvar_t r_smoke, r_smoke_blocks, r_smoke_rate, r_smoke_stride;
+extern cvar_t r_bloom;
+extern cvar_t r_radiance_resolution_scale, r_radiance_receiver_filter, r_radiance_probe_gaussian, r_radiance_soft_shadows,
+	r_radiance_deferred, r_radiance_checkerboard, r_radiance_gi_distance, r_radiance_split_stride, r_radiance_split_probe_rays;
+
 #if defined(USE_SIMD)
 extern cvar_t r_simd;
 #endif
@@ -507,6 +517,151 @@ static void R_SetRTShadows_f (cvar_t *var)
 		R_FreeASScratchBuffer ();
 	}
 	GL_UpdateLightmapDescriptorSets ();
+}
+
+/* A whole set of settings that one kind of machine can draw. The expensive
+ * parts of the picture stay on; only the work behind them is made smaller. */
+typedef struct
+{
+	cvar_t *var;
+	float	value;
+} quality_setting_t;
+
+static void R_ApplyQualitySettings (const quality_setting_t *settings, size_t count)
+{
+	for (size_t i = 0; i < count; ++i)
+		Cvar_SetValueQuick (settings[i].var, settings[i].value);
+}
+
+/* A handheld: the lighting is found for blocks of pixels and spread over the
+ * picture, the split-cascade rays are four pixels apart, and the sky is gone
+ * through in fewer steps. All of the light, glow, lens and transparency stay. */
+static const quality_setting_t quality_deck[] = {
+	{&r_radiance_resolution_scale, 0.5f},
+	{&r_radiance_receiver_filter, 1.0f},
+	{&r_radiance_upscale_blur, 1.0f},
+	{&r_radiance_quality, 0.0f},
+	{&r_radiance_probe_gaussian, 0.0f},
+	{&r_radiance_soft_shadows, 0.0f},
+	{&r_radiance_deferred, 0.0f},
+	{&r_radiance_checkerboard, 0.0f},
+	{&r_radiance_split_stride, 4.0f},
+	{&r_radiance_split_probe_rays, 32.0f},
+	{&r_radiance_backend, 0.0f},
+	{&r_tent, 0.0f},
+	{&vid_fsaamode, 0.0f},
+	{&vid_fsaa, 2.0f},
+	{&r_clouds_looks, 20.0f},
+	{&r_dof_rings, 6.0f},
+	{&r_smoke_blocks, 256.0f},
+	{&r_smoke_rate, 20.0f},
+	{&r_smoke_stride, 1.0f},
+};
+
+/* No real-time light and no effect that needs it: for a machine that cannot
+ * draw the world as it is. */
+static const quality_setting_t quality_performance[] = {
+	{&r_radiance, 0.0f},
+	{&r_radiance_resolution_scale, 0.5f},
+	{&r_radiance_backend, 0.0f},
+	{&r_rtshadows, 0.0f},
+	{&r_ssao, 0.0f},
+	{&r_tent, 0.0f},
+	{&vid_fsaamode, 0.0f},
+	{&vid_fsaa, 1.0f},
+	{&r_clouds, 0.0f},
+	{&r_smoke, 0.0f},
+	{&r_dof, 0.0f},
+	{&r_bloom, 0.0f},
+	{&r_oit, 0.0f},
+};
+
+/* What the engine comes with, for going back from either of the above. It is
+ * a reset, not an undo: Radiance goes back to off, as it ships. */
+static const quality_setting_t quality_default[] = {
+	{&r_radiance, 0.0f},
+	{&r_radiance_backend, 0.0f},
+	{&r_radiance_resolution_scale, 1.0f},
+	{&r_radiance_receiver_filter, 1.0f},
+	{&r_radiance_upscale_blur, 1.0f},
+	{&r_radiance_quality, 0.0f},
+	{&r_radiance_probe_gaussian, 0.0f},
+	{&r_radiance_soft_shadows, 0.0f},
+	{&r_radiance_deferred, 0.0f},
+	{&r_radiance_checkerboard, 0.0f},
+	{&r_radiance_gi_distance, 0.0f},
+	{&r_radiance_split_stride, 2.0f},
+	{&r_radiance_split_probe_rays, 64.0f},
+	{&r_rtshadows, 2.0f},
+	{&r_tent, 0.0f},
+	{&vid_fsaamode, 0.0f},
+	{&vid_fsaa, 4.0f},
+	{&r_clouds, 1.0f},
+	{&r_clouds_looks, 40.0f},
+	{&r_dof, 1.0f},
+	{&r_dof_rings, 8.0f},
+	{&r_smoke, 1.0f},
+	{&r_smoke_blocks, 768.0f},
+	{&r_smoke_rate, 30.0f},
+	{&r_smoke_stride, 0.75f},
+	{&r_bloom, 0.15f},
+	{&r_oit, 1.0f},
+};
+
+static void R_QualityAnnounceRestart (float samples)
+{
+	if (vid_fsaa.value != samples)
+		Con_Printf ("The video restarts once to apply the sample count.\n");
+}
+
+/*
+===============
+R_QualityPreset_f
+===============
+*/
+static void R_QualityPreset_f (void)
+{
+	const char *name = Cmd_Argc () >= 2 ? Cmd_Argv (1) : "";
+
+	if (!q_strcasecmp (name, "deck"))
+	{
+		R_QualityAnnounceRestart (2.0f);
+		R_ApplyQualitySettings (quality_deck, countof (quality_deck));
+		/* Full-resolution SSAO is the only other level worth leaving; zero is the
+		 * player's own choice, and a broken pipeline must not be asked for. */
+		if (!vulkan_globals.ssao_broken && r_ssao.value > 1)
+			Cvar_SetValueQuick (&r_ssao, 1);
+		/* Without ray queries the lighting walks a BVH on the processor: fine for a
+		 * test, far too slow to play. The classic renderer is the better picture
+		 * when the alternative cannot keep up. */
+		if (r_radiance.value > 0 && !vulkan_globals.ray_query)
+		{
+			Cvar_SetValueQuick (&r_radiance, 0);
+			Con_Printf ("This device has no hardware ray queries: Radiance is off for the deck preset.\n");
+		}
+		Con_Printf ("Quality preset 'deck': lighting at half resolution, split-cascade rays four pixels apart, 2x MSAA, 20 sky steps.\n");
+	}
+	else if (!q_strcasecmp (name, "performance"))
+	{
+		R_QualityAnnounceRestart (1.0f);
+		R_ApplyQualitySettings (quality_performance, countof (quality_performance));
+		Con_Printf ("Quality preset 'performance': classic lightmaps, no ray-traced shadows, SSAO, OIT, depth of field, glow, clouds or smoke.\n");
+	}
+	else if (!q_strcasecmp (name, "default"))
+	{
+		R_QualityAnnounceRestart (4.0f);
+		R_ApplyQualitySettings (quality_default, countof (quality_default));
+		if (!vulkan_globals.ssao_broken)
+			Cvar_SetValueQuick (&r_ssao, 1);
+		Con_Printf ("Quality preset 'default': the engine's own settings. Radiance is off.\n");
+	}
+	else
+	{
+		Con_Printf ("Usage: quality_preset <deck|performance|default>\n");
+		Con_Printf ("  deck: keep the lighting and effects, with cheaper internals for a handheld.\n");
+		Con_Printf ("  performance: classic lighting and no optional effects.\n");
+		Con_Printf ("  default: reset the settings above to the engine's own; Radiance goes off.\n");
+	}
 }
 
 /*
@@ -6028,6 +6183,7 @@ void R_Init (void)
 	R_GodRays_Init ();
 
 	Cmd_AddCommand ("timerefresh", R_TimeRefresh_f);
+	Cmd_AddCommand ("quality_preset", R_QualityPreset_f);
 	Cmd_AddCommand ("meshlet_stats", R_MeshletStats_f);
 	Cmd_AddCommand ("ecs_gpu_stats", R_ECSGPUStats_f);
 	Cmd_AddCommand ("pointfile", R_ReadPointFile_f);
