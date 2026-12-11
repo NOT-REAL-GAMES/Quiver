@@ -24,6 +24,9 @@ void(entity bomb, entity attacker, float rad, entity ignore) T_RadiusDamage;
 void(vector org, vector vel, float damage) SpawnBlood;
 void() SuperDamageSound;
 
+float(string extension) checkextension = #99;
+string(string filename) whichpack = #503;
+nosave string glock_view_model;
 
 // called by worldspawn
 void() W_Precache =
@@ -40,7 +43,15 @@ void() W_Precache =
 	precache_sound ("weapons/grenade.wav");	// grenade launcher
 	precache_sound ("weapons/bounce.wav");		// grenade bounce
 	precache_sound ("weapons/shotgn2.wav");	// super shotgun
-	precache_model ("progs/glock.mdx");
+
+	// The HLD game data supplies the Glock. Standalone scripted maps can run without it.
+	glock_view_model = "progs/v_shot.mdl";
+	if (!cvar ("pr_checkextension"))
+		return;
+	if (!checkextension ("DP_QC_WHICHPACK"))
+		return;
+	if (whichpack ("progs/glock.mdx"))
+		glock_view_model = precache_model ("progs/glock.mdx");
 };
 
 float() crandom =
@@ -890,7 +901,7 @@ void() Glock_Issue =
 	self.items = self.items | IT_SHOTGUN | IT_AXE;
 	self.weapon = IT_SHOTGUN;
 	Glock_Arm ();
-	sprint (self, "Glock 23. Three magazines, one in the chamber. Q reloads.\n");
+	sprint (self, "Glock 23. Three magazines, one in the chamber. R reloads.\n");
 };
 
 /* Nine full magazines and one in the chamber. Impulse 9. */
@@ -1022,7 +1033,7 @@ void() W_SetCurrentAmmo =
 	else if (self.weapon == IT_SHOTGUN)
 	{
 		self.currentammo = self.ammo_shells;
-		self.weaponmodel = "progs/glock.mdx"; /* the Glock, until it has its own model */
+		self.weaponmodel = glock_view_model;
 		self.weaponframe = 0;
 		self.items = self.items | IT_SHELLS;
 	}

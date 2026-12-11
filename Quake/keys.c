@@ -1042,7 +1042,8 @@ qboolean Key_GamepadNavigationActive (void)
 {
 	if (key_inputgrab.active || M_WaitingForKeyBinding ())
 		return false;
-	return key_dest == key_menu || key_dest == key_console;
+	return key_dest == key_menu || key_dest == key_console ||
+		(key_dest == key_game && !EditorUI_IsActive () && !ModelEditor_IsActive () && !Faceposer_IsActive () && CL_Dialogue_Showing ());
 }
 
 void Key_GamepadNavigate (int key, qboolean repeat)
@@ -1056,6 +1057,9 @@ void Key_GamepadNavigate (int key, qboolean repeat)
 		break;
 	case key_console:
 		Key_Console (arrows[key - K_DPAD_UP]);
+		break;
+	case key_game:
+		CL_Dialogue_KeyEvent (key, true);
 		break;
 	default:
 		break;
@@ -1183,7 +1187,7 @@ void Key_EventWithKeycode (int key, qboolean down, int keycode)
 	}
 
 	/* While someone talks to the player the mouse points at what may be said back. */
-	if (key_dest == key_game && CL_Dialogue_KeyEvent (key, down))
+	if (key_dest == key_game && CL_Dialogue_KeyEvent (physical_key, down))
 		return;
 
 	// handle escape specialy, so the user can never unbind it

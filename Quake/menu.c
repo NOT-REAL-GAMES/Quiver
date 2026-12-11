@@ -41,6 +41,7 @@ static void M_Menu_LanConfig_f (void);
 static void M_Menu_MPGameOptions_f (void);
 static void M_Menu_Search_f (enum slistScope_e scope);
 static void M_Menu_ServerList_f (void);
+static void M_Menu_Bindings (qboolean controller);
 static void M_Menu_Keys_f (void);
 static void M_Menu_Help_f (void);
 static void M_Menu_Mods_f (void);
@@ -2740,6 +2741,7 @@ static void M_SoundOptions_Draw (cb_context_t *cbx)
 
 enum
 {
+	CONTROLLER_BINDINGS,
 	CONTROLLER_YAW,
 	CONTROLLER_PITCH,
 	CONTROLLER_INVERT,
@@ -2879,24 +2881,31 @@ static void M_ControllerOptions_Key (int key)
 		controller_options_cursor = (controller_options_cursor + 1) % CONTROLLER_ITEMS;
 		S_LocalSound ("misc/menu1.wav");
 		break;
-	case K_LEFTARROW:
-		M_ControllerOptions_Adjust (-1);
-		break;
-	case K_RIGHTARROW:
 	case K_ENTER:
 	case K_KP_ENTER:
 	case K_ABUTTON:
 	case K_MOUSE1:
+		if (controller_options_cursor == CONTROLLER_BINDINGS)
+		{
+			M_Menu_Bindings (true);
+			break;
+		}
 		M_ControllerOptions_Adjust (1);
+		break;
+	case K_LEFTARROW:
+	case K_RIGHTARROW:
+		if (controller_options_cursor == CONTROLLER_BINDINGS || controller_options_cursor == CONTROLLER_CALIBRATE)
+			break;
+		M_ControllerOptions_Adjust (key == K_LEFTARROW ? -1 : 1);
 		break;
 	}
 }
 
 static void M_ControllerOptions_Draw (cb_context_t *cbx)
 {
-	static const char *const labels[CONTROLLER_ITEMS] = {"Look yaw",	  "Look pitch",		  "Invert pitch", "Swap sticks", "Always active", "Look deadzone",
-														 "Move deadzone", "Trigger deadzone", "Vibration",	  "Gyro",		 "Flick stick",	  "Gyro button",
-														 "Turning axis",  "Gyro yaw",		  "Gyro pitch",	  "Gyro noise",	 "Calibrate gyro"};
+	static const char *const labels[CONTROLLER_ITEMS] = {
+		"Button Bindings", "Look yaw", "Look pitch", "Invert pitch", "Swap sticks", "Always active", "Look deadzone", "Move deadzone", "Trigger deadzone",
+		"Vibration", "Gyro", "Flick stick", "Gyro button", "Turning axis", "Gyro yaw", "Gyro pitch", "Gyro noise", "Calibrate gyro"};
 	qpic_t					*p;
 	const int				 top = 32;
 
@@ -2980,7 +2989,7 @@ static void M_Options_Draw (cb_context_t *cbx)
 
 	// Draw the items in the order of the enum defined above:
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_GAME, "Game");
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_CONTROLS, "Key Bindings");
+	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_CONTROLS, "Keyboard and Mouse");
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_CONTROLLER, "Controller");
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_VIDEO, "Video");
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_GRAPHICS, "Graphics");
@@ -3084,7 +3093,7 @@ static const menukeybind_t default_keybinds[] = {
 	{"+jump", "Jump / Swim up"},
 	{"+speed", "Run"},
 	{"+crouch", "Crouch"},
-	{"+lean", "Lean with the mouse"},
+	{"+lean", "Lean"},
 	{"+zoom", "Quick zoom"},
 	{"+gyroaction", "Gyro switch"},
 	{"+altmodifier", "Alt modifier"},
@@ -3094,6 +3103,8 @@ static const menukeybind_t default_keybinds[] = {
 	{"*", ""}, // insertion point for bindlist.lst entries
 	{"", ""},
 	{"+attack", "Attack"},
+	{"+use", "Use / Interact"},
+	{"impulse 13", "Reload"},
 	{"flashlight", "Flashlight"},
 	{"impulse 10", "Next weapon"},
 	{"impulse 12", "Previous weapon"},
@@ -3132,6 +3143,7 @@ static menukeybind_t *custom_bindnames;
 static int		keys_cursor;
 static int		first_key;
 static qboolean bind_grab;
+static qboolean controller_bindings;
 
 static void M_Keys_AddCustomEntry (const char *command, const char *description)
 {
@@ -3238,7 +3250,7 @@ static void M_Keys_Populate (void)
 	}
 }
 
-void M_Menu_Keys_f (void)
+static void M_Menu_Bindings (qboolean controller)
 {
 	for (int i = 0; i < VEC_SIZE (custom_bindnames); i++)
 	{
@@ -3267,13 +3279,25 @@ void M_Menu_Keys_f (void)
 	IN_DeactivateForMenu ();
 	key_dest = key_menu;
 	m_state = m_keys;
+	controller_bindings = controller;
+	bind_grab = false;
 
 	M_Keys_Populate ();
 	keys_cursor = 0;
 	first_key = 0;
 }
 
-void M_FindKeysForCommand (const char *command, int *twokeys)
+static void M_Menu_Keys_f (void)
+{
+	M_Menu_Bindings (false);
+}
+
+static qboolean M_Keys_IsController (int key)
+{
+	return (key >= K_LTHUMB && key <= K_TOUCHPAD) || (key >= K_LTHUMB_ALT && key <= K_TOUCHPAD_ALT);
+}
+
+static void M_FindKeysForCommand (const char *command, int *twokeys)
 {
 	int	  count;
 	int	  j;
@@ -3284,6 +3308,8 @@ void M_FindKeysForCommand (const char *command, int *twokeys)
 
 	for (j = 0; j < MAX_KEYS; j++)
 	{
+		if (M_Keys_IsController (j) != controller_bindings)
+			continue;
 		b = keybindings[j];
 		if (!b)
 			continue;
@@ -3297,13 +3323,15 @@ void M_FindKeysForCommand (const char *command, int *twokeys)
 	}
 }
 
-void M_UnbindCommand (const char *command)
+static void M_UnbindCommand (const char *command)
 {
 	int	  j;
 	char *b;
 
 	for (j = 0; j < MAX_KEYS; j++)
 	{
+		if (M_Keys_IsController (j) != controller_bindings)
+			continue;
 		b = keybindings[j];
 		if (!b)
 			continue;
@@ -3316,6 +3344,17 @@ extern qpic_t *pic_up, *pic_down;
 
 #define BINDS_PER_PAGE 19
 
+static const char *M_Keys_BindingLabel (int key)
+{
+	static const char *const buttons[] = {
+		"L3", "R3", "LB", "RB", "Up", "Down", "Left", "Right", "A", "B", "X", "Y", "LT", "RT", "Misc", "P1", "P2", "P3", "P4", "Touch"};
+	if (!M_Keys_IsController (key))
+		return Key_KeynumToString (key);
+	if (key >= K_LTHUMB_ALT)
+		return va ("%s+Alt", buttons[key - K_LTHUMB_ALT]);
+	return buttons[key - K_LTHUMB];
+}
+
 static void M_Keys_Draw (cb_context_t *cbx)
 {
 	int			i, x, y;
@@ -3326,8 +3365,10 @@ static void M_Keys_Draw (cb_context_t *cbx)
 	p = Draw_CachePic ("gfx/ttl_cstm.lmp");
 	M_DrawPic (cbx, (320 - p->width) / 2, 4, p);
 
-	if (bind_grab)
-		M_Print (cbx, 12, 32, "Press a key or button for this action");
+	if (controller_bindings)
+		M_Print (cbx, 12, 32, bind_grab ? "Press a button. Start cancels" : "A Change  X Clear  B Back  LB/RB Page");
+	else if (bind_grab)
+		M_Print (cbx, 12, 32, "Press a key or mouse button");
 	else
 		M_Print (cbx, 18, 32, "Enter to change, backspace to clear");
 
@@ -3338,27 +3379,27 @@ static void M_Keys_Draw (cb_context_t *cbx)
 		y = 48 + 8 * i;
 
 		M_Print (cbx, 10, y, bindnames[i + first_key].description);
-		if (bindnames[i + first_key].command[0])
+		if (!bindnames[i + first_key].command[0])
+			continue;
+		if (!bind_grab)
 			M_Mouse_UpdateCursor (&keys_cursor, 12, 400, y, 8, i + first_key);
 
 		M_FindKeysForCommand (bindnames[i + first_key].command, keys);
 
-		// do not draw anything if the bindnames is empty, it means a plceholder separator.
-		if (strlen (bindnames[i + first_key].command) && (keys[0] == -1))
+		if (keys[0] == -1)
 		{
-			M_Print (cbx, KEY_STRING_DRAW_POS, y, "???");
+			M_Print (cbx, KEY_STRING_DRAW_POS, y, "Unbound");
 		}
 		else
 		{
-			name = Key_KeynumToString (keys[0]);
+			name = M_Keys_BindingLabel (keys[0]);
 			M_Print (cbx, KEY_STRING_DRAW_POS, y, name);
 			x = strlen (name) * 8;
 			if (keys[1] != -1)
 			{
-				name = Key_KeynumToString (keys[1]);
+				name = M_Keys_BindingLabel (keys[1]);
 				M_PrintHighlighted (cbx, (KEY_STRING_DRAW_POS - 2) + x, y, ",");
 				M_Print (cbx, (KEY_STRING_DRAW_POS - 2) + x + 12, y, name);
-				x = x + 12 + strlen (name) * 8;
 			}
 		}
 	}
@@ -3374,25 +3415,35 @@ static void M_Keys_Draw (cb_context_t *cbx)
 	}
 }
 
-void M_Keys_Key (int k)
+static void M_Keys_Key (int k)
 {
-	char cmd[80];
-	int	 keys[2];
+	const char *command = bindnames[keys_cursor].command;
 
 	if (bind_grab)
-	{ // defining a key
-		S_LocalSound ("misc/menu1.wav");
-		if ((k != K_ESCAPE) && (k != '`'))
+	{
+		if (k != K_ESCAPE && k != '`')
 		{
-			q_snprintf (cmd, sizeof (cmd), "bind \"%s\" \"%s\"\n", Key_KeynumToString (k), bindnames[keys_cursor].command);
-			Cbuf_InsertText (cmd);
+			if (M_Keys_IsController (k) != controller_bindings)
+				return;
+			if (!keybindings[k] || strcmp (keybindings[k], command))
+			{
+				int keys[2];
+				M_FindKeysForCommand (command, keys);
+				if (keys[1] != -1)
+					M_UnbindCommand (command);
+				Key_SetBinding (k, command);
+			}
 		}
-
+		S_LocalSound ("misc/menu1.wav");
 		bind_grab = false;
-		IN_DeactivateForMenu (); // deactivate because we're returning to the menu
+		IN_DeactivateForMenu ();
 		return;
 	}
 
+	if (k == K_LSHOULDER)
+		k = K_PGUP;
+	else if (k == K_RSHOULDER)
+		k = K_PGDN;
 	if (M_HandleScrollBarKeys (k, &keys_cursor, &first_key, (int)VEC_SIZE (bindnames), BINDS_PER_PAGE))
 		return;
 
@@ -3401,28 +3452,34 @@ void M_Keys_Key (int k)
 	case K_MOUSE2:
 	case K_ESCAPE:
 	case K_BBUTTON:
-		M_Menu_Options_f ();
+		if (controller_bindings)
+			M_Menu_ControllerOptions_f ();
+		else
+			M_Menu_Options_f ();
 		break;
 
 	case K_MOUSE1:
 	case K_ENTER: // go into bind mode
 	case K_KP_ENTER:
 	case K_ABUTTON:
-		M_FindKeysForCommand (bindnames[keys_cursor].command, keys);
-		// if bindnames is empty, it means as a placeholder separator
-		if (!strlen (bindnames[keys_cursor].command))
+		if (!command[0])
 			return;
 		S_LocalSound ("misc/menu2.wav");
-		if (keys[1] != -1)
-			M_UnbindCommand (bindnames[keys_cursor].command);
 		bind_grab = true;
-		IN_Activate (); // activate to allow mouse key binding
+		if (!controller_bindings)
+			IN_Activate (); // activate to allow mouse key binding
 		break;
 
+	case K_XBUTTON:
+		if (!controller_bindings)
+			break;
+		// fall through
 	case K_BACKSPACE: // delete bindings
 	case K_DEL:
+		if (!command[0])
+			break;
 		S_LocalSound ("misc/menu2.wav");
-		M_UnbindCommand (bindnames[keys_cursor].command);
+		M_UnbindCommand (command);
 		break;
 	}
 }
@@ -3459,6 +3516,7 @@ static void M_Help_Key (int key)
 		break;
 
 	case K_MOUSE1:
+	case K_ABUTTON:
 	case K_MWHEELDOWN:
 	case K_UPARROW:
 	case K_RIGHTARROW:
@@ -4447,24 +4505,6 @@ void M_Menu_Quit_f (void)
 	}
 }
 
-static void M_Quit_Key (int key)
-{
-	if (key == K_ESCAPE)
-	{
-		if (was_in_menus)
-		{
-			m_state = m_quit_prevstate;
-			m_entersound = true;
-		}
-		else
-		{
-			IN_Activate ();
-			key_dest = key_game;
-			m_state = m_none;
-		}
-	}
-}
-
 static void M_Quit_Char (int key)
 {
 	switch (key)
@@ -4498,6 +4538,21 @@ static void M_Quit_Char (int key)
 	}
 }
 
+static void M_Quit_Key (int key)
+{
+	switch (key)
+	{
+	case K_ESCAPE:
+	case K_BBUTTON:
+	case K_MOUSE2:
+		M_Quit_Char ('n');
+		break;
+	case K_ABUTTON:
+		M_Quit_Char ('y');
+		break;
+	}
+}
+
 static qboolean M_Quit_TextEntry (void)
 {
 	return true;
@@ -4507,7 +4562,7 @@ static void M_Quit_Draw (cb_context_t *cbx) // johnfitz -- modified for new quit
 {
 	char msg1[40];
 	char msg2[] = "by Axel Gneiting and devs"; /* msg2/msg3 are mostly [40] */
-	char msg3[] = "Press y/space to quit";
+	const char *msg3 = IN_GamepadInputActive () ? "A to quit, B to cancel" : "Y to quit, Esc to cancel";
 	int	 boxlen;
 
 	if (!cl_confirmquit.value)
@@ -4526,7 +4581,7 @@ static void M_Quit_Draw (cb_context_t *cbx) // johnfitz -- modified for new quit
 	// okay, this is kind of fucked up.  M_DrawTextBox will always act as if
 	// width is even. Also, the width and lines values are for the interior of the box,
 	// but the x and y values include the border.
-	boxlen = q_max (strlen (msg1), q_max ((sizeof (msg2) - 1), (sizeof (msg3) - 1))) + 1;
+	boxlen = q_max (strlen (msg1), q_max (strlen (msg2), strlen (msg3))) + 1;
 	if (boxlen & 1)
 		boxlen++;
 	M_DrawTextBox (cbx, 160 - 4 * (boxlen + 2), 76, boxlen, 4);
@@ -4534,7 +4589,7 @@ static void M_Quit_Draw (cb_context_t *cbx) // johnfitz -- modified for new quit
 	// now do the text
 	M_Print (cbx, 160 - 4 * strlen (msg1), 88, msg1);
 	M_Print (cbx, 160 - 4 * (sizeof (msg2) - 1), 96, msg2);
-	M_PrintWhite (cbx, 160 - 4 * (sizeof (msg3) - 1), 104, msg3);
+	M_PrintWhite (cbx, 160 - 4 * strlen (msg3), 104, msg3);
 }
 
 //=============================================================================
@@ -5757,7 +5812,7 @@ void M_Keydown (int key, qboolean repeat)
 
 	if (key == K_MOUSE1 && !M_Mouse_ClickValid ())
 		return;
-	if (key == K_MOUSE1 && m_mouse_hover_state == m_state && m_mouse_hover_cursor)
+	if (key == K_MOUSE1 && !bind_grab && m_mouse_hover_state == m_state && m_mouse_hover_cursor)
 		*m_mouse_hover_cursor = m_mouse_hover_value;
 
 	switch (m_state)
