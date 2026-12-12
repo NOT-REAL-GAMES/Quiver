@@ -65,7 +65,9 @@ void KruLoadTile (vec2 scale)
 	const ivec2 geometry_end = KruClipRender (ivec2 (floor (last)));
 	geometry_extent = geometry_end - geometry_origin + 1;
 	// Clamp centers first, since jitter can put the entire group outside an input edge.
-	tile_origin = KruClipRender (geometry_origin - 1);
+	// On an exact tie, the wide tent may reach two texels to the left of
+	// floor(first). At 2x the extra halo still fits the existing tile.
+	tile_origin = KruClipRender (geometry_origin - ((kru.flags & KRU_TEMPORAL_TENT) != 0u ? 2 : 1));
 	const ivec2 end = KruClipRender (geometry_end + 1);
 	const ivec2 extent = end - tile_origin + 1;
 	tile_stride = extent.x;
@@ -302,6 +304,16 @@ bool KruHistoryBehind (ivec2 source, float depth)
 // both sides is farther.
 bool KruThinInHistory (ivec2 source, float depth, vec2 scale)
 {
+	if ((kru.flags & KRU_TEMPORAL_TENT) != 0u)
+	{
+		// Look for a continuing thin line, not a lone corner of a
+		// departing object. A phase can miss an entire two-pixel rail.
+		const bool left = KruHistoryBehind (source - ivec2 (3, 0), depth);
+		const bool right = KruHistoryBehind (source + ivec2 (3, 0), depth);
+		const bool top = KruHistoryBehind (source - ivec2 (0, 3), depth);
+		const bool bottom = KruHistoryBehind (source + ivec2 (0, 3), depth);
+		return (left && right && !top && !bottom) || (top && bottom && !left && !right);
+	}
 	const ivec2 reach = ivec2 (ceil (2.0 * scale)) + 1;
 	return (KruHistoryBehind (source - ivec2 (reach.x, 0), depth) && KruHistoryBehind (source + ivec2 (reach.x, 0), depth)) ||
 		(KruHistoryBehind (source - ivec2 (0, reach.y), depth) && KruHistoryBehind (source + ivec2 (0, reach.y), depth));
@@ -316,6 +328,139 @@ struct KruObservation
 	vec3 clamp_min;
 	vec3 clamp_max;
 };
+
+// Offsets on the virtual 2B lattice. This phase only contains texels with
+// parity k. At a border the missing eighth belongs to the actual edge texel,
+// which may be in the other phase. Clamp before grouping by parity.
+vec3 KruBaseWeights (int b, ivec3 v, vec3 border)
+{
+	const vec3 weights = max (vec3 (0.0), 4.0 - abs (vec3 (2 * v - (4 * b + 1))));
+	return weights + border * min (weights, vec3 (1.0));
+}
+
+void KruTentAxis (int p, int size, int k, int middle, out vec3 base, out vec3 narrow)
+{
+	// Away from the edge these are just the three precombined cases
+	// (direct placement, one texel left, one texel right).
+	if (p >= 3 && p < 2 * size - 3)
+	{
+		const bool direct = (p & 1) == k;
+		base = (direct ? vec3 (3, 10, 3) : k == 0 ? vec3 (9, 6, 1) : vec3 (1, 6, 9)) / 32.0;
+		narrow = (direct ? vec3 (0, 6, 0) : k == 0 ? vec3 (1, 1, 0) : vec3 (0, 1, 1)) / 8.0;
+		return;
+	}
+	const ivec3 v = 2 * (middle + ivec3 (-1, 0, 1)) + k;
+	const vec3 boundary = vec3 (equal (v, ivec3 (0))) + vec3 (equal (v, ivec3 (2 * size - 1)));
+	const vec3 valid = vec3 (greaterThanEqual (v, ivec3 (0))) * vec3 (lessThan (v, ivec3 (2 * size))) * 0.125;
+	// Interpolate two unshifted base centers at the display pixel. The
+	// projection offset has already been accounted for in the parity.
+	const int b = p / 2, other = clamp (b + 2 * (p & 1) - 1, 0, size - 1);
+	base = mix (KruBaseWeights (b, v, boundary), KruBaseWeights (other, v, boundary), 0.25) * valid;
+	// Integrating a unit tent over display cells gives [1,6,1]/8.
+	const vec3 direct = vec3 (equal (v, ivec3 (p)));
+	narrow = (direct * (6.0 + boundary) + vec3 (equal (abs (v - p), ivec3 (1)))) * valid;
+}
+
+// Gather only history belonging to this surface. Fractional reprojections
+// must reject the other side of a depth or motion discontinuity even when
+// it contributes just one bilinear corner.
+float KruTentHistory (vec2 at, float depth, float tolerance, vec2 own_motion, out vec4 color, out vec4 stats)
+{
+	const ivec2 origin = ivec2 (floor (at - 0.5));
+	const vec2 f = fract (at - 0.5);
+	float coverage = 0.0;
+	color = stats = vec4 (0.0);
+	for (int y = 0; y < 2; ++y)
+		for (int x = 0; x < 2; ++x)
+		{
+			const vec2 axis = mix (1.0 - f, f, vec2 (x, y));
+			const float w = axis.x * axis.y;
+			if (w == 0.0) continue;
+			const ivec2 texel = clamp (origin + ivec2 (x, y), ivec2 (0), kru.output_size - 1);
+			const vec4 g = texelFetch (kru_history_geometry, texel, 0);
+			if (!(g.w > 0.0 && abs (g.x - depth) <= tolerance && length (g.yz + own_motion) <= 1.0))
+				continue;
+			color += w * texelFetch (kru_history_color, texel, 0);
+			stats += w * texelFetch (kru_history_stats, texel, 0);
+			coverage += w;
+		}
+	const float inverse = 1.0 / max (coverage, 1.0e-6);
+	color *= inverse;
+	stats *= inverse;
+	return coverage;
+}
+
+void KruResolveTent (ivec2 p, ivec2 center, KruObservationGeometry geometry, vec4 surface, vec2 motion,
+	bool motion_valid, bool foreground, bool inside, vec2 history_position)
+{
+	const ivec2 phase = ivec2 (lessThan (kru.jitter, vec2 (0.0)));
+	const ivec2 middle = p / 2 + (p & 1) - phase;
+	vec3 bx, by, nx, ny;
+	KruTentAxis (p.x, kru.render_size.x, phase.x, middle.x, bx, nx);
+	KruTentAxis (p.y, kru.render_size.y, phase.y, middle.y, by, ny);
+
+	// An isolated rail can have the wall behind it on both sides. In
+	// that case the gradient across the rail is not a surface slope.
+	const float tolerance = min (0.15 * surface.x, KRU_DEPTH_TOLERANCE * surface.x + 1.5 * geometry.slope);
+	vec4 base = vec4 (0.0), narrow = vec4 (0.0);
+	bool clean = !geometry.edge && geometry.motion_range < 0.75 && motion_valid;
+	for (int y = 0; y < 3; ++y)
+		for (int x = 0; x < 3; ++x)
+		{
+			const ivec2 tap = KruClipRender (middle + ivec2 (x, y) - 1);
+			const vec2 velocity = KruLoadMotion (tap).xy * 2.0;
+			const bool compatible = motion_valid ? all (lessThanEqual (abs (velocity - motion), vec2 (0.75))) : tap == center;
+			if (!(abs (KruLoadDepth (tap) - surface.x) <= tolerance && compatible))
+			{
+				clean = false;
+				continue;
+			}
+			const vec4 sample_value = vec4 (KruLoadColor (tap), 1.0);
+			base += sample_value * (bx[x] * by[y]);
+			narrow += sample_value * (nx[x] * ny[y]);
+		}
+
+	vec4 history = vec4 (0.0), stats = vec4 (0.0);
+	float coverage = 0.0;
+	if (inside)
+		coverage = KruTentHistory (history_position, surface.x, tolerance, -surface.yz, history, stats);
+	const float speed = length (motion);
+	const float observed = KruLuma (KruLoadColor (center));
+	const bool stationary = clean && speed < 0.01 && coverage >= 0.99999;
+	// The same texture may alternate light and dark every phase. Keep the
+	// last four observations in stats.yzw and the display color's unused
+	// alpha, so a stationary pixel only tests a matching sample for change.
+	const bool matched = stationary && history.a >= 0.0;
+	const float residual = abs (observed - (matched ? history.a : KruLuma (history.rgb)));
+	const float trust = stationary && !matched && history.a > -1.5 ? 1.0 : 1.0 - smoothstep (0.035, 0.15, residual);
+	// One cycle while moving. Only stationary, repeating phases earn a
+	// longer average to suppress the four-frame beat on very fine patterns.
+	const float repeats = matched ? 1.0 - smoothstep (0.001, 0.015, residual) : 0.0;
+	const float limit = (1.0 + 7.0 * repeats) / (1.0 + 0.1 * speed + geometry.motion_range);
+	float weight = min (limit, stats.x * coverage * trust);
+	if (!clean) weight *= 0.5;
+	if (foreground) weight = min (stats.x * coverage, 0.25);
+	const float detail = clean && coverage >= 0.99999 && (kru.flags & KRU_TENT_BASE_ONLY) == 0u ?
+		min (1.0, 2.0 * weight) * trust : 0.0;
+	// Both sums carry their phase's actual accepted mass. In particular,
+	// the direct narrow phase contributes nine times the diagonal phase.
+	const vec4 current = mix (base, narrow, detail);
+	const float total = weight + current.w;
+	vec3 color;
+	if (total > 0.0)
+		color = (weight * history.rgb + current.rgb) / total;
+	else
+	{
+		color = KruLoadColor (center);
+		surface = vec4 (geometry.own_depth, -geometry.own_motion.zw, geometry.own_valid ? 1.0 : 0.0);
+	}
+	const vec3 earlier = stationary && weight > 0.0 ? stats.yzw : vec3 (-1.0);
+	// A flash invalidates the queue. Mark the next observation for one
+	// immediate residual check, so a one-frame flash also ends immediately.
+	imageStore (kru_output_color, p, vec4 (color, matched && trust == 0.0 ? -2.0 : earlier.z));
+	imageStore (kru_output_stats, p, vec4 (min (total, limit), observed, earlier.xy));
+	imageStore (kru_output_geometry, p, surface);
+}
 
 // surface_depth: the depth of this pixel's own sample. The smooth fill is
 // drawn from that surface's samples alone: across a depth edge it would tint
@@ -382,6 +527,8 @@ void main ()
 	const ivec2 center = KruClipRender (ivec2 (floor (u)));
 	const KruObservationGeometry geometry = KruGeometryAt (center, scale);
 	const vec2 output_size = vec2 (kru.output_size);
+	const bool tent = (kru.flags & KRU_TEMPORAL_TENT) != 0u;
+	const bool direct = tent && KruPixelCentered (u);
 
 	// Beside a nearer surface, a pixel follows that surface only where history
 	// already shows it. Elsewhere the pixel is the farther surface and keeps its
@@ -394,7 +541,7 @@ void main ()
 	if (geometry.widened)
 	{
 		const vec2 front_position = pixel + geometry.motion;
-		const bool front = kru.use_history != 0u && geometry.motion_valid &&
+		const bool front = !direct && (!tent || geometry.own_valid) && kru.use_history != 0u && geometry.motion_valid &&
 			all (greaterThanEqual (front_position, vec2 (0.0))) && all (lessThan (front_position, output_size)) &&
 			texelFetch (kru_history_geometry, KruHistoryPixel (front_position), 0).x <
 				geometry.own_depth * (1.0 - KRU_DEPTH_TOLERANCE) - 1.5 * geometry.slope;
@@ -422,13 +569,16 @@ void main ()
 	vec4 motion_stats = vec4 (0.0);
 	if (have_history)
 	{
-		motion_stats = KruSampleStats (motion_position, KruPixelCentered (motion_position));
-		const float narrow = (1.0 - exp (-motion_stats.x)) * exp (-speed / 0.02);
-		sigma -= 0.2 * narrow;
+		if (!tent)
+		{
+			motion_stats = KruSampleStats (motion_position, KruPixelCentered (motion_position));
+			const float narrow = (1.0 - exp (-motion_stats.x)) * exp (-speed / 0.02);
+			sigma -= 0.2 * narrow;
+		}
 
 		const uint width = uint (kru.output_size.x);
 		const uint64_t winner = winners[uint (position.y) * width + uint (position.x)];
-		if (winner != KRU_NO_WINNER && uintBitsToFloat (uint (winner >> 32)) < depth - tolerance)
+		if (!direct && winner != KRU_NO_WINNER && uintBitsToFloat (uint (winner >> 32)) < depth - tolerance)
 		{
 			const uint index = uint (winner);
 			const ivec2 source = ivec2 (index % width, index / width);
@@ -436,16 +586,28 @@ void main ()
 			vec2 moved;
 			// Only a surface too thin for this frame's samples needs the old claim.
 			// A wider one that is not here any more has moved, and must not leave its picture behind.
-			if (KruThinInHistory (source, previous.x, scale) && KruForward (vec2 (source) + 0.5, previous, moved))
+			// Beyond one display cell, past object motion alone is too
+			// uncertain to place a missing surface during acceleration.
+			const bool supported = !tent || dot (previous.yz, previous.yz) <= 1.0;
+			if (supported && KruThinInHistory (source, previous.x, scale) && KruForward (vec2 (source) + 0.5, previous, moved))
 			{
 				foreground = true;
 				history_position = vec2 (source) + 0.5 + pixel - moved;
-				next_geometry = vec4 (previous.xyz, previous.w * 0.6);
+				// Extrapolated object motion can be wrong immediately.
+				// A stationary rail follows camera motion exactly and a
+				// turn can miss it for a whole four-phase cycle.
+				const bool extrapolated = any (greaterThan (abs (previous.yz), vec2 (0.01)));
+				next_geometry = vec4 (previous.xyz, previous.w * (tent && extrapolated ? 0.35 : 0.6));
 			}
 		}
 	}
 	const bool inside = have_history &&
 		all (greaterThanEqual (history_position, vec2 (0.0))) && all (lessThan (history_position, output_size));
+	if (tent)
+	{
+		KruResolveTent (position, center, geometry, next_geometry, motion, motion_valid, foreground, inside, history_position);
+		return;
+	}
 	const bool edge = geometry.edge || foreground;
 	const KruObservation current = KruObserveColor (center, u, pixel, scale, sigma, inside && !edge, geometry.own_depth, KRU_DEPTH_TOLERANCE * geometry.own_depth + 2.0 * geometry.slope);
 	const float spatial_variance = current.variance * (edge ? 1.0 : 0.1);
@@ -487,6 +649,8 @@ void main ()
 			sqrt ((variance + current.variance) * (KRU_FAST_RESPONSE / (2.0 - KRU_FAST_RESPONSE)) + 1.0e-5);
 		const float stable = clamp (2.0 - abs (fast - slow) / band, 0.0, 1.0);
 		history_weight = min (previous.x * same_surface * stable, weight_limit);
+		if ((kru.flags & KRU_SPATIAL_TENT) != 0u)
+			history_weight *= texelFetch (kru_current_color, center, 0).a;
 
 		if (!edge)
 		{

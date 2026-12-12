@@ -50,6 +50,41 @@ static void TestRefused (void)
 	PhysB3_Free (w);
 }
 
+/* At rest the leaf runs north from the hinge, with its origin at its
+ * centre. At the lower stop it runs east, at the upper stop west. */
+static void TestSweepHingeStop (void)
+{
+	const float mins[3] = {-24, -4, -48}, maxs[3] = {24, 4, 48};
+	const float centre[3] = {100, 24, 100}, angles[3] = {0, 90, 0};
+	const float pmin[3] = {-16, -16, -24}, pmax[3] = {16, 16, 32};
+	physb3_t *w = PhysB3_Create (800);
+	const physb3_body_t door = PhysB3_AddLooseBox (w, mins, maxs, centre, angles, 40, 0);
+	CHECK (PhysB3_CreateHinge (w, door, door_at, up, -90, 90, true), "a door hinged at its edge");
+	boxw_trace_t t;
+	for (int upper = 0; upper < 2; ++upper)
+	{
+		const float x = door_at[0] + (upper ? -32 : 32);
+		const float start[3] = {x, 24, 100}, end[3] = {x, 16, 100};
+		PhysB3_Sweep (w, door, start, end, pmin, pmax, &t);
+		CHECK (t.fraction == 1, "the resting door is clear of x=%.0f", x);
+		PhysB3_SweepHingeStop (w, door, upper, start, end, pmin, pmax, &t);
+		/* The player's centre stops 16 units off the face at y=4, plus the sweep skin. */
+		const float y = start[1] + t.fraction * (end[1] - start[1]);
+		CHECK (y >= 20 && y < 20.5f && t.normal[1] > 0.99f, "stop at x=%.0f caught the walk at y=%.3f", x, y);
+		PhysB3_SweepHingeStop (w, door, !upper, start, end, pmin, pmax, &t);
+		CHECK (t.fraction == 1, "the opposite stop is clear of x=%.0f", x);
+		float at[3];
+		CHECK (fabsf (Yaw (w, door, at) - 90) < 0.01f && at[0] == centre[0] && at[1] == centre[1], "sweeps left the door in place");
+	}
+	PhysB3_Remove (w, door);
+	const physb3_body_t free_door = PhysB3_AddLooseBox (w, door_mins, door_maxs, door_at, NULL, 40, 0);
+	CHECK (PhysB3_CreateHinge (w, free_door, door_at, up, -90, 90, false), "a hinge without limits");
+	const float start[3] = {132, 24, 100}, end[3] = {132, 16, 100};
+	PhysB3_SweepHingeStop (w, free_door, true, start, end, pmin, pmax, &t);
+	CHECK (t.fraction == 1, "a free hinge has no stop even where its leaf is now");
+	PhysB3_Free (w);
+}
+
 static void TestDoor (void)
 {
 	physb3_t		   *w = PhysB3_Create (800);
@@ -132,6 +167,7 @@ static void TestStillPlayer (void)
 int main (void)
 {
 	TestRefused ();
+	TestSweepHingeStop ();
 	TestDoor ();
 	TestStillPlayer ();
 	if (failures) printf ("%d failures\n", failures);

@@ -4,6 +4,9 @@
 #include "../Shaders/shaders.h"
 
 enum {KRU_COLOR, KRU_STATS, KRU_GEOMETRY, KRU_HISTORY_IMAGES};
+/* Keep in step with kru_common.glsl. */
+enum {KRU_LINEAR_COLOR = 1u, KRU_TEMPORAL_TENT = 4u, KRU_TENT_BASE_ONLY = 8u, KRU_SPATIAL_TENT = 16u};
+extern cvar_t r_kru_tent_detail, r_kru_tent_tiled;
 
 typedef struct
 {
@@ -44,13 +47,16 @@ _Static_assert (sizeof (kru_constants_t) == 128 && offsetof (kru_constants_t, pr
 
 static struct
 {
-	qboolean active, initialized, history_valid;
+	qboolean active, initialized, history_valid, base_only;
 	uint32_t history_frame;
-	int render_width, render_height, width, height;
+	kru_tent_mode_t tent;
+	int render_width, render_height; /* physical raster, including receiver IDs and depth */
+	int base_width, base_height;     /* current samples and motion */
+	int width, height;               /* display and history */
 	VkImage depth;
 	VkImageView depth_view;
 	VkSampler nearest, linear;
-	kru_image_t motion, history[2][KRU_HISTORY_IMAGES];
+	kru_image_t motion, base_color, base_depth, history[2][KRU_HISTORY_IMAGES];
 	VkBuffer winners;
 	vulkan_memory_t winners_memory;
 	vulkan_desc_set_layout_t motion_set_layout, resolve_set_layout;
@@ -72,6 +78,17 @@ static struct
 qboolean R_KRU_Active (void)
 {
 	return kru.active;
+}
+
+kru_tent_mode_t R_KRU_TentMode (void)
+{
+	return kru.active ? kru.tent : KRU_TENT_OFF;
+}
+
+void R_KRU_ResetHistory (void)
+{
+	kru.history_valid = false;
+	R_KRU_InvalidateCamera ();
 }
 
 VkDescriptorSet R_KRU_DisplaySet (uint32_t frame)
@@ -128,8 +145,10 @@ void R_KRU_Destroy (void)
 	if (kru.winners) vkDestroyBuffer (device, kru.winners, NULL);
 	if (kru.winners_memory.handle) R_FreeVulkanMemory (&kru.winners_memory, &num_vulkan_misc_allocations);
 	R_KRU_DestroyImage (&kru.motion);
+	R_KRU_DestroyImage (&kru.base_color);
+	R_KRU_DestroyImage (&kru.base_depth);
 	memset (&kru, 0, sizeof (kru));
-	R_KRU_InvalidateCamera ();
+	R_KRU_ResetHistory ();
 }
 
 static qboolean R_KRU_Allocate (vulkan_memory_t *memory, const VkMemoryRequirements *requirements)
@@ -188,7 +207,8 @@ static qboolean R_KRU_CreateLayout (vulkan_desc_set_layout_t *set, VkPipelineLay
 		vkCreatePipelineLayout (vulkan_globals.device, &info, NULL, layout) == VK_SUCCESS;
 }
 
-static qboolean R_KRU_CreatePipeline (VkPipeline *pipeline, VkPipelineLayout layout, const unsigned char *code, size_t size, const char *name)
+static qboolean R_KRU_CreatePipeline (VkPipeline *pipeline, VkPipelineLayout layout, const unsigned char *code, size_t size,
+	const char *name, const VkSpecializationInfo *specialization)
 {
 	VkDevice device = vulkan_globals.device;
 	/* bintoc emits a byte array. Vulkan requires aligned SPIR-V words. */
@@ -203,13 +223,61 @@ static qboolean R_KRU_CreatePipeline (VkPipeline *pipeline, VkPipelineLayout lay
 	if (result != VK_SUCCESS) return false;
 	const VkComputePipelineCreateInfo info = {
 		.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = layout,
-		.stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = module, .pName = "main"},
+		.stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+			.module = module, .pName = "main", .pSpecializationInfo = specialization},
 	};
 	result = vkCreateComputePipelines (device, R_PipelineCache (), 1, &info, NULL, pipeline);
 	vkDestroyShaderModule (device, module, NULL);
 	if (result != VK_SUCCESS) return false;
 	GL_SetObjectName ((uint64_t)*pipeline, VK_OBJECT_TYPE_PIPELINE, name);
 	return true;
+}
+
+/* Both camera-only and tracked-object motion can prepare the spatial tent.
+ * The three extra descriptors follow the ordinary motion bindings. */
+static qboolean R_KRU_CreateMotionPipeline (qboolean objects)
+{
+	const VkDescriptorType sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, storage = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+	const VkDescriptorType camera_types[] = {sampled, storage, sampled, storage, storage};
+	const VkDescriptorType object_types[] = {sampled, storage, sampled, sampled, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, sampled, storage, storage};
+	const qboolean spatial = kru.tent == KRU_TENT_SPATIAL;
+	const VkBool32 tiled = r_kru_tent_tiled.value != 0;
+	const VkSpecializationMapEntry entry = {0, 0, sizeof (tiled)};
+	const VkSpecializationInfo specialization = {1, &entry, sizeof (tiled), &tiled};
+	if (objects)
+	{
+		if (!R_KRU_CreateLayout (&kru.object_set_layout, &kru.object_layout, sizeof (kru_object_constants_t),
+			object_types, spatial ? countof (object_types) : 5)) return false;
+		if (spatial)
+			return R_KRU_CreatePipeline (&kru.object_pipeline, kru.object_layout, kru_spatial_objects_comp_spv,
+				kru_spatial_objects_comp_spv_size, "KRU spatial tent and object motion", &specialization);
+		return R_KRU_CreatePipeline (&kru.object_pipeline, kru.object_layout, kru_motion_objects_comp_spv,
+			kru_motion_objects_comp_spv_size, "KRU object motion", NULL);
+	}
+	if (!R_KRU_CreateLayout (&kru.motion_set_layout, &kru.motion_layout, sizeof (kru_motion_constants_t),
+		camera_types, spatial ? countof (camera_types) : 2)) return false;
+	if (spatial)
+		return R_KRU_CreatePipeline (&kru.motion_pipeline, kru.motion_layout, kru_spatial_comp_spv,
+			kru_spatial_comp_spv_size, "KRU spatial tent and camera motion", &specialization);
+	return R_KRU_CreatePipeline (&kru.motion_pipeline, kru.motion_layout, kru_motion_comp_spv,
+		kru_motion_comp_spv_size, "KRU motion", NULL);
+}
+
+static void R_KRU_SetSpatialImages (VkDescriptorSet set, uint32_t first, VkImageView scene)
+{
+	const VkDescriptorImageInfo images[] = {
+		{kru.nearest, scene, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+		{VK_NULL_HANDLE, kru.base_color.view, VK_IMAGE_LAYOUT_GENERAL},
+		{VK_NULL_HANDLE, kru.base_depth.view, VK_IMAGE_LAYOUT_GENERAL},
+	};
+	VkWriteDescriptorSet writes[countof (images)];
+	for (uint32_t i = 0; i < countof (images); ++i)
+		writes[i] = (VkWriteDescriptorSet){
+			.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = first + i, .descriptorCount = 1,
+			.descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+			.pImageInfo = &images[i],
+		};
+	vkUpdateDescriptorSets (vulkan_globals.device, countof (writes), writes, 0, NULL);
 }
 
 static qboolean R_KRU_UpdateSets (VkImageView scene, VkImageView depth_view)
@@ -226,6 +294,14 @@ static qboolean R_KRU_UpdateSets (VkImageView scene, VkImageView depth_view)
 		 .descriptorCount = 1, .descriptorType = storage, .pImageInfo = &motion},
 	};
 	vkUpdateDescriptorSets (vulkan_globals.device, countof (motion_writes), motion_writes, 0, NULL);
+	VkDescriptorImageInfo current_color = {kru.linear, scene, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+	VkDescriptorImageInfo current_depth = depth;
+	if (kru.tent == KRU_TENT_SPATIAL)
+	{
+		R_KRU_SetSpatialImages (kru.motion_set, 2, scene);
+		current_color = (VkDescriptorImageInfo){kru.linear, kru.base_color.view, VK_IMAGE_LAYOUT_GENERAL};
+		current_depth = (VkDescriptorImageInfo){kru.nearest, kru.base_depth.view, VK_IMAGE_LAYOUT_GENERAL};
+	}
 
 	for (int bank = 0; bank < 2; ++bank)
 	{
@@ -234,8 +310,7 @@ static qboolean R_KRU_UpdateSets (VkImageView scene, VkImageView depth_view)
 			return false;
 		const kru_image_t *before = kru.history[bank ^ 1], *after = kru.history[bank];
 		const VkDescriptorImageInfo images[11] = {
-			{kru.linear, scene, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-			depth,
+			current_color, current_depth,
 			{kru.nearest, kru.motion.view, VK_IMAGE_LAYOUT_GENERAL},
 			{kru.linear, before[KRU_COLOR].view, VK_IMAGE_LAYOUT_GENERAL},
 			{kru.linear, before[KRU_STATS].view, VK_IMAGE_LAYOUT_GENERAL},
@@ -267,14 +342,9 @@ static qboolean R_KRU_UpdateSets (VkImageView scene, VkImageView depth_view)
 
 static const VkDeviceSize kru_object_buffer_size = R_KRU_MAX_OBJECT_MOTIONS * sizeof (kru_object_motion_t);
 
-static qboolean R_KRU_CreateObjectMotion (void)
+static qboolean R_KRU_CreateObjectMotion (VkImageView scene)
 {
-	const VkDescriptorType types[] = {
-		VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-		VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-	};
-	if (!R_KRU_CreateLayout (&kru.object_set_layout, &kru.object_layout, sizeof (kru_object_constants_t), types, countof (types)) ||
-		!R_KRU_CreatePipeline (&kru.object_pipeline, kru.object_layout, kru_motion_objects_comp_spv, kru_motion_objects_comp_spv_size, "KRU object motion"))
+	if (!R_KRU_CreateMotionPipeline (true))
 		return false;
 
 	VkDevice device = vulkan_globals.device;
@@ -300,13 +370,26 @@ static qboolean R_KRU_CreateObjectMotion (void)
 			return false;
 		kru.objects[i].mapped = mapped;
 		if (R_TryAllocateDescriptorSet (&kru.object_set_layout, &kru.objects[i].set) != VK_SUCCESS) return false;
+		if (kru.tent == KRU_TENT_SPATIAL) R_KRU_SetSpatialImages (kru.objects[i].set, 5, scene);
 	}
 	return true;
 }
 
-qboolean R_KRU_Create (VkImageView scene, VkImage depth, VkImageView depth_view, int render_width, int render_height, int width, int height)
+qboolean R_KRU_Create (VkImageView scene, VkImage depth, VkImageView depth_view, int render_width, int render_height, int width, int height,
+	kru_tent_mode_t mode)
 {
-	const VkDescriptorType motion_types[] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
+	const qboolean spatial = mode == KRU_TENT_SPATIAL;
+	if (spatial)
+	{
+		if (render_width < 2 || render_height < 2 || (render_width & 1) || (render_height & 1)) return false;
+		VkFormatProperties format;
+		vkGetPhysicalDeviceFormatProperties (GL_RadiancePhysicalDevice (), VK_FORMAT_R32_SFLOAT, &format);
+		const VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
+		if ((format.optimalTilingFeatures & needed) != needed) return false;
+	}
+	kru.tent = mode;
+	kru.base_width = spatial ? render_width / 2 : render_width;
+	kru.base_height = spatial ? render_height / 2 : render_height;
 	const VkDescriptorType resolve_types[] = {
 		VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
 		VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -335,7 +418,11 @@ qboolean R_KRU_Create (VkImageView scene, VkImage depth, VkImageView depth_view,
 	sampler.magFilter = sampler.minFilter = VK_FILTER_LINEAR;
 	if (vkCreateSampler (device, &sampler, NULL, &kru.linear) != VK_SUCCESS) goto fail;
 
-	if (!R_KRU_CreateImage (&kru.motion, VK_FORMAT_R16G16B16A16_SFLOAT, render_width, render_height, "KRU motion vectors")) goto fail;
+	if (!R_KRU_CreateImage (&kru.motion, VK_FORMAT_R16G16B16A16_SFLOAT, kru.base_width, kru.base_height, "KRU motion vectors")) goto fail;
+	if (spatial &&
+		(!R_KRU_CreateImage (&kru.base_color, VK_FORMAT_R16G16B16A16_SFLOAT, kru.base_width, kru.base_height, "KRU tent light and coverage") ||
+		 !R_KRU_CreateImage (&kru.base_depth, VK_FORMAT_R32_SFLOAT, kru.base_width, kru.base_height, "KRU tent surface depth")))
+		goto fail;
 	for (int bank = 0; bank < 2; ++bank)
 	{
 		if (!R_KRU_CreateImage (&kru.history[bank][KRU_COLOR], VK_FORMAT_R16G16B16A16_SFLOAT, width, height, "KRU color history") ||
@@ -344,15 +431,14 @@ qboolean R_KRU_Create (VkImageView scene, VkImage depth, VkImageView depth_view,
 			goto fail;
 	}
 
-	if (!R_KRU_CreateLayout (&kru.motion_set_layout, &kru.motion_layout, sizeof (kru_motion_constants_t), motion_types, countof (motion_types)) ||
+	if (!R_KRU_CreateMotionPipeline (false) ||
 		!R_KRU_CreateLayout (&kru.resolve_set_layout, &kru.resolve_layout, sizeof (kru_constants_t), resolve_types, countof (resolve_types)) ||
 		!R_KRU_UpdateSets (scene, depth_view) ||
-		!R_KRU_CreatePipeline (&kru.motion_pipeline, kru.motion_layout, kru_motion_comp_spv, kru_motion_comp_spv_size, "KRU motion") ||
-		!R_KRU_CreatePipeline (&kru.splat_pipeline, kru.resolve_layout, kru_splat_comp_spv, kru_splat_comp_spv_size, "KRU forward splat") ||
-		!R_KRU_CreatePipeline (&kru.resolve_pipeline, kru.resolve_layout, kru_resolve_comp_spv, kru_resolve_comp_spv_size, "KRU resolve"))
+		!R_KRU_CreatePipeline (&kru.splat_pipeline, kru.resolve_layout, kru_splat_comp_spv, kru_splat_comp_spv_size, "KRU forward splat", NULL) ||
+		!R_KRU_CreatePipeline (&kru.resolve_pipeline, kru.resolve_layout, kru_resolve_comp_spv, kru_resolve_comp_spv_size, "KRU resolve", NULL))
 		goto fail;
 
-	if (!R_KRU_CreateObjectMotion ())
+	if (!R_KRU_CreateObjectMotion (scene))
 	{
 		R_KRU_DestroyObjectMotion ();
 		Con_DPrintf ("KRU object motion unavailable; using camera motion\n");
@@ -372,28 +458,39 @@ fail:
 
 static void R_KRU_InitializeLayouts (VkCommandBuffer cb)
 {
-	VkImageMemoryBarrier barriers[1 + 2 * KRU_HISTORY_IMAGES];
+	VkImageMemoryBarrier barriers[3 + 2 * KRU_HISTORY_IMAGES];
 	barriers[0] = (VkImageMemoryBarrier){
 		.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
 		.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
 		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
 		.image = kru.motion.image, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
 	};
+	uint32_t count = 1;
+	if (kru.tent == KRU_TENT_SPATIAL)
+	{
+		barriers[count] = barriers[0];
+		barriers[count++].image = kru.base_color.image;
+		barriers[count] = barriers[0];
+		barriers[count++].image = kru.base_depth.image;
+	}
 	for (int bank = 0; bank < 2; ++bank)
 		for (int i = 0; i < KRU_HISTORY_IMAGES; ++i)
 		{
-			VkImageMemoryBarrier *barrier = &barriers[1 + bank * KRU_HISTORY_IMAGES + i];
+			VkImageMemoryBarrier *barrier = &barriers[count++];
 			*barrier = barriers[0];
 			barrier->image = kru.history[bank][i].image;
 		}
 	vkCmdPipelineBarrier (cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-		0, 0, NULL, 0, NULL, countof (barriers), barriers);
+		0, 0, NULL, 0, NULL, count, barriers);
 	kru.initialized = true;
 }
 
 static void R_KRU_RecordMotion (VkCommandBuffer cb, uint32_t frame, const kru_motion_constants_t *motion)
 {
-	const rc_receiver_targets_t *targets = kru.object_pipeline && motion->previous_valid ? RCReceiverFrame_ActiveTargets (frame) : NULL;
+	/* Even on a cut, the spatial filter uses the current receiver identities
+	 * to decide which depth belongs to this cell. Transforms can wait. */
+	const qboolean need_receivers = motion->previous_valid || kru.tent == KRU_TENT_SPATIAL;
+	const rc_receiver_targets_t *targets = kru.object_pipeline && need_receivers ? RCReceiverFrame_ActiveTargets (frame) : NULL;
 	if (targets && targets->width == (uint32_t)kru.render_width && targets->height == (uint32_t)kru.render_height)
 	{
 		/* BeginRendering has waited for the frame slot's fence. The receiver
@@ -401,8 +498,9 @@ static void R_KRU_RecordMotion (VkCommandBuffer cb, uint32_t frame, const kru_mo
 		const uint32_t slot = GL_RenderFrameSlot ();
 		const VkDescriptorSet set = kru.objects[slot].set;
 		kru_object_constants_t objects = {.camera = *motion};
-		objects.object_count = R_KRU_CopyObjectMotions (frame, kru.objects[slot].mapped,
-			R_KRU_MAX_OBJECT_MOTIONS, &objects.first_dynamic_token);
+		if (motion->previous_valid)
+			objects.object_count = R_KRU_CopyObjectMotions (frame, kru.objects[slot].mapped,
+				R_KRU_MAX_OBJECT_MOTIONS, &objects.first_dynamic_token);
 		const VkDescriptorImageInfo images[] = {
 			{kru.nearest, kru.depth_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
 			{VK_NULL_HANDLE, kru.motion.view, VK_IMAGE_LAYOUT_GENERAL},
@@ -431,14 +529,16 @@ static void R_KRU_RecordMotion (VkCommandBuffer cb, uint32_t frame, const kru_mo
 		vkCmdBindDescriptorSets (cb, VK_PIPELINE_BIND_POINT_COMPUTE, kru.motion_layout, 0, 1, &kru.motion_set, 0, NULL);
 		vkCmdPushConstants (cb, kru.motion_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof (*motion), motion);
 	}
-	vkCmdDispatch (cb, (kru.render_width + 7) / 8, (kru.render_height + 7) / 8, 1);
+	vkCmdDispatch (cb, (kru.base_width + 7) / 8, (kru.base_height + 7) / 8, 1);
 }
 
 void R_KRU_Record (cb_context_t *cbx, VkImage scene, uint32_t frame, qboolean allow_history)
 {
 	extern cvar_t gl_farclip;
 	const kru_camera_t *camera = R_KRU_GetCamera (frame);
-	const qboolean use_history = allow_history && camera && camera->previous_valid && kru.history_valid && kru.history_frame == frame - 1u;
+	const qboolean base_only = kru.tent == KRU_TENT_TEMPORAL && r_kru_tent_detail.value <= 0;
+	const qboolean use_history = allow_history && camera && camera->previous_valid && kru.history_valid &&
+		kru.history_frame == frame - 1u && kru.base_only == base_only;
 	const uint32_t bank = frame % 2;
 	VkCommandBuffer cb = cbx->cb;
 	uint32_t first_query;
@@ -470,7 +570,8 @@ void R_KRU_Record (cb_context_t *cbx, VkImage scene, uint32_t frame, qboolean al
 
 	kru_motion_constants_t motion = {.render_size = {kru.render_width, kru.render_height}, .attached_depth = R_VIEWMODEL_MIN_DEPTH};
 	kru_constants_t constants = {
-		.render_size = {kru.render_width, kru.render_height}, .output_size = {kru.width, kru.height},
+		.render_size = {kru.base_width, kru.base_height}, .output_size = {kru.width, kru.height},
+		.flags = kru.tent == KRU_TENT_SPATIAL ? KRU_LINEAR_COLOR | KRU_SPATIAL_TENT : 0,
 		.use_history = use_history, .near_plane = 4.0f, .far_plane = q_max (gl_farclip.value, 256.0f),
 		.attached_depth = R_VIEWMODEL_MIN_DEPTH, .viewport = {0.0f, 0.0f, (float)kru.width, (float)kru.height},
 		.previous_to_current = {[0] = 1.0f, [5] = 1.0f, [10] = 1.0f, [15] = 1.0f},
@@ -480,7 +581,12 @@ void R_KRU_Record (cb_context_t *cbx, VkImage scene, uint32_t frame, qboolean al
 		const float scale[2] = {(float)kru.width / (float)kru.render_width, (float)kru.height / (float)kru.render_height};
 		memcpy (motion.viewport, camera->viewport, sizeof (motion.viewport));
 		memcpy (motion.jitter, camera->jitter, sizeof (motion.jitter));
-		memcpy (constants.jitter, camera->jitter, sizeof (constants.jitter));
+		/* The camera and the receiver use raster pixels. The observation
+		 * and its motion in the resolve use the smaller base grid. */
+		for (int i = 0; i < 2; ++i)
+			constants.jitter[i] = camera->jitter[i] * (kru.tent == KRU_TENT_SPATIAL ? 0.5f : 1.0f);
+		if (kru.tent == KRU_TENT_TEMPORAL)
+			constants.flags |= KRU_TEMPORAL_TENT | (base_only ? KRU_TENT_BASE_ONLY : 0);
 		memcpy (constants.previous_to_current, camera->previous_to_current, sizeof (constants.previous_to_current));
 		for (int i = 0; i < 4; ++i)
 			constants.viewport[i] = (float)camera->viewport[i] * scale[i % 2];
@@ -495,6 +601,7 @@ void R_KRU_Record (cb_context_t *cbx, VkImage scene, uint32_t frame, qboolean al
 		MatrixMultiply (motion.current_to_previous, inverse);
 	}
 	R_KRU_RecordMotion (cb, frame, &motion);
+	if (queries) vkCmdWriteTimestamp (cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, queries, first_query + 1);
 
 	const VkMemoryBarrier shader_writes = {
 		.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
@@ -513,15 +620,17 @@ void R_KRU_Record (cb_context_t *cbx, VkImage scene, uint32_t frame, qboolean al
 		vkCmdDispatch (cb, (kru.width + 7) / 8, (kru.height + 7) / 8, 1);
 	}
 	vkCmdPipelineBarrier (cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &shader_writes, 0, NULL, 0, NULL);
-	if (queries) vkCmdWriteTimestamp (cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, queries, first_query + 1);
+	if (queries) vkCmdWriteTimestamp (cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, queries, first_query + 2);
 	vkCmdBindPipeline (cb, VK_PIPELINE_BIND_POINT_COMPUTE, kru.resolve_pipeline);
 	vkCmdBindDescriptorSets (cb, VK_PIPELINE_BIND_POINT_COMPUTE, kru.resolve_layout, 0, 1, &kru.resolve_set[bank], 0, NULL);
 	vkCmdPushConstants (cb, kru.resolve_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof (constants), &constants);
 	vkCmdDispatch (cb, (kru.width + 7) / 8, (kru.height + 7) / 8, 1);
-	if (queries) vkCmdWriteTimestamp (cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, queries, first_query + 2);
+	if (queries) vkCmdWriteTimestamp (cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, queries, first_query + 3);
 
 	vkCmdPipelineBarrier (cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &shader_writes, 0, NULL, 0, NULL);
 	kru.history_frame = frame;
 	kru.history_valid = allow_history && camera;
+	kru.base_only = base_only;
+	GL_KRURecorded (camera, use_history);
 	R_EndDebugUtilsLabel (cbx);
 }

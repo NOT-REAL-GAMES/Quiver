@@ -311,14 +311,17 @@ still holds the player, and walking away from it does not push it. A door is
 a node with a joint, or the brush that node drives: the push is on the
 node's body, so a hinge swings. **Stop Player**, off by default, is the
 node's `stopPlayer` and a movable prop's own checkbox (the map key
-`stop_player`). **Always** makes the object a wall again. **When At Limits**
-stops the player only when the walk would drive a hinge or a slider past a
-stop: a closed door still opens the way it can swing, and does not let you
-through the frame. Between the stops, and with it **Off** (the default), the
-walk pushes the body. A fixed joint cannot be pushed, so it always stops the
-player: a locked door is a wall, and Stop Player is not offered for one.
-Limits have to be on for When At Limits to be different from Off. Box3D is told
-how fast the player means to go, from their movement keys.
+`stop_player`). **Always** makes the object a wall again. A fixed joint
+always stops the player, so Stop Player is not offered for one.
+
+**When At Limits** lets a player push a hinge or slider off a stop. While
+pushing a hinged door, each walk checks the player's box against the door
+where its swing would end. The player can slide along that face and cannot
+overtake the moving door with their centre. Both checks use the node's
+Box3D shape, including when the node drives a brush. This keeps the stop
+steady as the door settles and lets the same move stop at a nearer wall.
+With limits disabled this mode works like **Off**. The movement keys
+determine the speed of the push.
 
 ### Settings
 
@@ -490,6 +493,14 @@ python3 tests/smoke_ragdoll.py --binary build/vkquake --basedir /path/to/quake \
 against the renderer's turn, the corners of pieces, a crate dropped on a
 floor, a box swept along, onto and away from it, a point shot at it, a mover
 pushing it, and a player's box that holds a crate up but does not shove it.
+
+`tests/phys_box3d_hinge_test.c` checks both stop positions of a door with an
+offset pivot. `tests/smoke_hinge_limits.py` walks a player into a door beside
+a thin wall at 30 and 72 Hz. It needs a Vulkan display and local Quake data.
+
+```sh
+python3 tests/smoke_hinge_limits.py --binary build/vkquake --basedir /path/to/quake
+```
 
 `tests/phys_box3d_holes_test.c` runs with the unit tests. It uses a slab that holds
 only what is over a strand along it, placed off the origin, unturned and turned. A cube and a

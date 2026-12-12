@@ -144,6 +144,13 @@ Max_Fps_f -- ericw
 */
 static void Max_Fps_f (cvar_t *var)
 {
+	/* The live renderer benchmark advances one fixed simulation tick per
+	 * rendered frame (host_framerate), even with the frame cap disabled. */
+	if (COM_CheckParm ("-benchmark-fixed-ticks"))
+	{
+		host_netinterval = 0;
+		return;
+	}
 	// host_phys_max_ticrate overrides normal behaviour
 	if (host_phys_max_ticrate.value > 0)
 	{
@@ -175,6 +182,11 @@ Phys_Ticrate_f -- vso
 */
 static void Phys_Ticrate_f (cvar_t *var)
 {
+	if (COM_CheckParm ("-benchmark-fixed-ticks"))
+	{
+		host_netinterval = 0;
+		return;
+	}
 	if (var->value > 0)
 	{
 		// clamp within valid limits, authorize float values
@@ -401,6 +413,8 @@ void Host_InitLocal (void)
 	Cvar_SetCallback (&host_maxfps, Max_Fps_f);
 	Cvar_RegisterVariable (&host_phys_max_ticrate); // vso
 	Cvar_SetCallback (&host_phys_max_ticrate, Phys_Ticrate_f);
+	if (COM_CheckParm ("-benchmark-fixed-ticks"))
+		host_netinterval = 0;
 	Cvar_RegisterVariable (&host_timescale); // johnfitz
 
 	Cvar_RegisterVariable (&cl_nocsqc);	 // spike

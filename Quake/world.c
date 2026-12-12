@@ -1227,16 +1227,20 @@ trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t max
 		end_r[1] = DotProduct (end_l, axis[1]);
 		end_r[2] = DotProduct (end_l, axis[2]);
 		SV_RecursiveHullCheck (hull, start_r, end_r, &trace, hitcontents);
-		if (point && SV_CutoutPointTrace (brush, hull, start_r, end_r, hitcontents, &trace) && trace.fraction == 1)
-			VectorCopy (end, trace.endpos); /* through a hole to the end: as an untouched trace has it, the way's end */
-		VectorCopy (trace.endpos, tmp);
-		trace.endpos[0] = DotProductTranspose (tmp, axis, 0);
-		trace.endpos[1] = DotProductTranspose (tmp, axis, 1);
-		trace.endpos[2] = DotProductTranspose (tmp, axis, 2);
-		VectorCopy (trace.plane.normal, tmp);
-		trace.plane.normal[0] = DotProductTranspose (tmp, axis, 0);
-		trace.plane.normal[1] = DotProductTranspose (tmp, axis, 1);
-		trace.plane.normal[2] = DotProductTranspose (tmp, axis, 2);
+		if (point) SV_CutoutPointTrace (brush, hull, start_r, end_r, hitcontents, &trace);
+		/* Only an impact supplies a local endpoint. On a miss or a move
+		 * out of a turning door, end is already in world coordinates. */
+		if (trace.fraction < 1)
+		{
+			VectorCopy (trace.endpos, tmp);
+			for (int k = 0; k < 3; ++k)
+				trace.endpos[k] = DotProductTranspose (tmp, axis, k);
+			VectorCopy (trace.plane.normal, tmp);
+			for (int k = 0; k < 3; ++k)
+				trace.plane.normal[k] = DotProductTranspose (tmp, axis, k);
+		}
+		else
+			VectorCopy (end, trace.endpos);
 	}
 	else
 	{
@@ -1339,23 +1343,17 @@ static void SV_ClipToLinks (areanode_t *node, moveclip_t *clip, const sv_ignore_
 				trace = SV_ClipMoveToEntity (touch, clip->start, clip->mins, clip->maxs, clip->end, clip->hitcontents);
 		}
 
-		/* A door or a loose body lets a walking player through and is pushed,
-		 * unless Stop Player is Always, or When At Limits and this walk would
-		 * drive the joint past a stop. A fixed joint is a wall. A floor still
-		 * holds them: the same slope a walk stands on. */
-		if (clip->yield && SV_Box3D_Yields (touch, clip->passedict, trace.fraction < 1 ? trace.endpos : NULL))
-		{
-			const qboolean blocked = trace.allsolid || trace.startsolid || trace.fraction < 1;
-			const qboolean floor = blocked && !trace.startsolid && !trace.allsolid && trace.plane.normal[2] > 0.7f;
-			if (!floor)
-			{
-				if (blocked && clip->passedict)
-					SV_Box3D_WalkInto (clip->passedict, touch, trace.fraction < 1 ? trace.endpos : NULL);
-				continue;
-			}
-		}
+		if (clip->yield && SV_Box3D_YieldToWalk (touch, clip->passedict, clip->start, clip->end, &trace))
+			continue;
 
-		if (trace.allsolid || trace.startsolid || trace.fraction < clip->trace.fraction)
+		/* Leaving a brush we started inside must not erase a nearer wall.
+		 * A step probe takes endpos even when it cannot move at all. */
+		if (clip->yield && trace.allsolid)
+		{
+			trace.fraction = 0;
+			VectorCopy (clip->start, trace.endpos);
+		}
+		if (trace.allsolid || trace.fraction < clip->trace.fraction || (trace.startsolid && !clip->trace.ent))
 		{
 			trace.ent = touch;
 			if (clip->trace.startsolid)

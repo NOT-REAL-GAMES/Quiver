@@ -272,6 +272,12 @@ static byte bluenoise_data[4096] = {
 ================================================================================
 */
 
+static qboolean TexMgr_UseCutoutSampler (unsigned flags)
+{
+	return vulkan_globals.cutout_sampler && (flags & TEXPREF_MIPMAP) && (flags & (TEXPREF_ALPHATEST | TEXPREF_ALPHACUTOUT)) &&
+		   !(flags & (TEXPREF_NEAREST | TEXPREF_LINEAR | TEXPREF_NOPICMIP));
+}
+
 /*
 ===============
 TexMgr_SetFilterModes
@@ -287,7 +293,9 @@ static void TexMgr_WriteDescriptor (VkDescriptorSet descriptor_set, VkImageView 
 	VkSampler point_sampler = enable_anisotropy ? vulkan_globals.point_aniso_sampler_lod_bias : vulkan_globals.point_sampler_lod_bias;
 	VkSampler linear_sampler = enable_anisotropy ? vulkan_globals.linear_aniso_sampler_lod_bias : vulkan_globals.linear_sampler_lod_bias;
 
-	if (flags & TEXPREF_NEAREST)
+	if (TexMgr_UseCutoutSampler (flags))
+		image_info.sampler = vulkan_globals.cutout_sampler;
+	else if (flags & TEXPREF_NEAREST)
 		image_info.sampler = point_sampler;
 	else if (flags & TEXPREF_LINEAR)
 		image_info.sampler = linear_sampler;
@@ -1146,12 +1154,7 @@ static unsigned TexMgr_DetectAlpha (const byte *pixel_data, int num_pixels)
 	return (semi * 4u <= masked) ? (flags | TEXPREF_ALPHACUTOUT) : flags;
 }
 
-/*
-================
-TexMgr_LoadImage32 -- handles 32bit source data
-================
-*/
-/* The alpha the world's alpha test keeps (world_common.inc: 0.666). */
+/* The fixed alpha threshold used by the editor's material thumbnails. */
 #define TEXMGR_ALPHA_TEST_KEEP 170
 float TexMgr_AlphaCoverage (const byte *data, int count, float scale)
 {
@@ -1160,10 +1163,8 @@ float TexMgr_AlphaCoverage (const byte *data, int count, float scale)
 		passed += data[i * 4 + 3] * scale >= TEXMGR_ALPHA_TEST_KEEP;
 	return count ? (float)passed / count : 0.0f;
 }
-/* Averaging alpha into smaller mips lets thin opaque parts (a fence's wires)
- * fall under the alpha test, so they break up into dots far away. Scale a
- * mip's alpha so as many of its texels pass as of the full picture's
- * (coverage-preserving mipmaps, I. Castano 2010). */
+/* A thumbnail is tested at a fixed threshold. Match its coverage to the
+ * full picture's (coverage-preserving mipmaps, I. Castano 2010). */
 void TexMgr_KeepAlphaCoverage (byte *data, int width, int height, float coverage)
 {
 	const int count = width * height;
@@ -1182,6 +1183,11 @@ void TexMgr_KeepAlphaCoverage (byte *data, int width, int height, float coverage
 		data[i * 4 + 3] = (byte)q_min (255.0f, data[i * 4 + 3] * high + 0.5f);
 }
 
+/*
+================
+TexMgr_LoadImage32 -- handles 32bit source data
+================
+*/
 static void TexMgr_LoadImage32 (gltexture_t *glt, unsigned *data)
 {
 	GL_DeleteTexture (glt);
@@ -1478,7 +1484,8 @@ static void TexMgr_LoadImage32 (gltexture_t *glt, unsigned *data)
 		mipheight = glt->height;
 
 		memcpy (staging_memory, data, mipwidth * mipheight * 4);
-		const float coverage = (glt->flags & TEXPREF_ALPHATEST) ? TexMgr_AlphaCoverage (staging_memory, mipwidth * mipheight, 1.0f) : 0.0f;
+		/* Keep the area covered by a cutout in alpha, as in TexMgr_StreamBuildChain.
+		 * Scaling tied texels up to the alpha test makes a coarse grid solid. */
 		while (mipwidth >= 1 && mipheight >= 1)
 		{
 			const byte *previous_mip = staging_memory + mip_offset;
@@ -1486,10 +1493,7 @@ static void TexMgr_LoadImage32 (gltexture_t *glt, unsigned *data)
 			num_regions += 1;
 
 			if (mipwidth > 1 && mipheight > 1)
-			{
 				stbir_resize_uint8_linear (previous_mip, mipwidth, mipheight, 0, staging_memory + mip_offset, mipwidth / 2, mipheight / 2, 0, STBIR_4CHANNEL);
-				TexMgr_KeepAlphaCoverage (staging_memory + mip_offset, mipwidth / 2, mipheight / 2, coverage);
-			}
 
 			mipwidth /= 2;
 			mipheight /= 2;
@@ -2024,9 +2028,9 @@ glheapstats_t TexMgr_GetHeapStats (void)
 */
 
 // What makes two textures of the same file different images: their pixels or their sampler
-#define TEXIMAGE_KEY_FLAGS		(TEXPREF_MIPMAP | TEXPREF_LINEAR | TEXPREF_NEAREST | TEXPREF_ALPHA | TEXPREF_PAD | TEXPREF_NOPICMIP | TEXPREF_PREMULTIPLY)
+#define TEXIMAGE_KEY_FLAGS		(TEXPREF_MIPMAP | TEXPREF_LINEAR | TEXPREF_NEAREST | TEXPREF_ALPHA | TEXPREF_PAD | TEXPREF_NOPICMIP | TEXPREF_PREMULTIPLY | TEXPREF_ALPHATEST)
 // Of those, what changes its texels and not only how they are sampled: what the file of its mips is named after
-#define TEXCACHE_KEY_FLAGS		(TEXIMAGE_KEY_FLAGS & ~(TEXPREF_LINEAR | TEXPREF_NEAREST))
+#define TEXCACHE_KEY_FLAGS		(TEXIMAGE_KEY_FLAGS & ~(TEXPREF_LINEAR | TEXPREF_NEAREST | TEXPREF_ALPHATEST))
 #define STREAM_JOBS_MOST		4 // files being read again at once
 #define STREAM_DEMOTES_A_FRAME	8
 #define STREAM_WANT_HOLD_FRAMES 60 // a size asked for holds this long after something smaller is asked for
@@ -2273,7 +2277,6 @@ static qboolean TexMgr_StreamCreate (const teximage_t *img, int drop, qboolean w
 	GL_SetObjectName ((uint64_t)out->image_view, VK_OBJECT_TYPE_IMAGE_VIEW, va ("%s image view", img->file));
 	out->descriptor_set = R_AllocateDescriptorSet (&vulkan_globals.single_texture_set_layout);
 	GL_SetObjectName ((uint64_t)out->descriptor_set, VK_OBJECT_TYPE_DESCRIPTOR_SET, va ("%s desc set", img->file));
-	TexMgr_WriteDescriptor (out->descriptor_set, out->image_view, img->key_flags);
 	return true;
 
 fail:
@@ -2321,6 +2324,9 @@ TexMgr_StreamUpload -- `chain` is the mips from `drop` down, one after the other
 */
 static void TexMgr_StreamUpload (const teximage_t *img, const texobjects_t *objects, int drop, const byte *chain)
 {
+	/* A worker can span a video restart. Bind the current sampler when
+	 * the pixels arrive, after any change to the render resolution. */
+	TexMgr_WriteDescriptor (objects->descriptor_set, objects->image_view, img->key_flags | img->alpha_flags);
 	const int levels = img->num_mips - drop;
 	const int size = (int)TexMgr_StreamBytes (img, drop);
 	ZEROED_STRUCT_ARRAY (VkBufferImageCopy, regions, MAX_MIPS);
@@ -2385,6 +2391,7 @@ TexMgr_StreamCopyDown -- fills `to`, which leaves out more mips, from the mips `
 */
 static void TexMgr_StreamCopyDown (const teximage_t *img, const texobjects_t *from, int from_drop, const texobjects_t *to, int to_drop)
 {
+	TexMgr_WriteDescriptor (to->descriptor_set, to->image_view, img->key_flags | img->alpha_flags);
 	const int levels = img->num_mips - to_drop;
 	ZEROED_STRUCT_ARRAY (VkImageCopy, regions, MAX_MIPS);
 	uint32_t width = img->width, height = img->height;
@@ -3465,7 +3472,8 @@ void TexMgr_StreamFrame (void)
 		item->block_bytes = TexCodec_BlockBytes (img->codec);
 		item->floor_drop = img->floor_drop;
 		item->resident_drop = img->resident_drop;
-		item->wanted_drop = TexStream_WantedDrop (img->width, img->height, (float)img->want * bias, item->block);
+		const float scale = TexMgr_UseCutoutSampler (img->key_flags | img->alpha_flags) ? vulkan_globals.cutout_mip_scale : 1.0f;
+		item->wanted_drop = TexStream_WantedDrop (img->width, img->height, (float)img->want * bias * scale, item->block);
 		item->age = (uint32_t)q_min (stream_frame - img->seen_frame, 1000000);
 		item->priority = img->want;
 		stream_item_images[count++] = img;

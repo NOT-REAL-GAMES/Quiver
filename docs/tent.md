@@ -1,5 +1,72 @@
 # The 2x2 tent
 
+## KRU with 2× TENT
+
+Choose **Options → Video Options → Upscaler → KRU temporal**, then
+**Options → Graphics → Antialiasing → 2x TENT**. Use **AA mode** to
+choose **Auto Temp.**, **Spatial** or **Temporal**. Choosing the method
+also enables 2× TENT. Turning antialiasing off keeps KRU and the current
+render resolution. The game saves the method and passes it to F9 playtests.
+
+The combined modes require an input exactly half the display width and
+height. The menu sets both dimensions when enabling the combination.
+For a 1920×1080 display the equivalent console settings with Split Radiance are
+
+```cfg
+vid_fsaa 0
+r_radiance 2
+r_tent_lighting 0
+r_width 960
+r_height 540
+r_upscalefilter 2
+r_kru_tent 0
+r_tent 2
+```
+
+| `r_kru_tent` | Method | Scene raster at 1080p | KRU input |
+| --- | --- | --- | --- |
+| 0 | Auto, provisionally Temporal on both platforms | 960×540 | 960×540 |
+| 1 | Spatial | 1920×1080 | 960×540 |
+| 2 | Temporal | 960×540 | 960×540 |
+
+**Spatial** takes all four samples per input pixel in one frame. The
+motion pass also reduces display-linear color using the separable
+`[1,3,3,1]/8` kernel. It selects a representative surface from the central
+2×2 samples, scales motion into input pixels and passes coverage to KRU.
+This preserves a single depth and motion at an edge. The cost includes
+full-display geometry and post-processing.
+
+**Temporal** takes one of those four samples each frame. The projection
+offsets in input pixels are (+¼,+¼), (−¼,−¼), (−¼,+¼) and (+¼,−¼).
+The resolve accounts for the actual weight of each phase. On stable,
+matching surfaces it blends toward a narrower `[1,6,1]/8` display filter
+to preserve fine detail. It rejects incompatible depth and motion and
+reduces history after movement or a lighting change. A cut restarts the
+cycle. Expect less detail on a newly exposed surface until it accumulates
+samples. The two methods can produce visibly different results in motion.
+
+Both paths keep the HUD at display size. With `r_tent_lighting 0`, Split
+uses the KRU input size times `r_radiance_resolution_scale` for its lighting
+grid. Spatial can also use the larger raster for lighting with
+`r_tent_lighting 1`. Use the default of 0 for comparisons.
+
+If the ratio, requested factor or allocation prevents the combined mode,
+the renderer tries plain KRU and reports the fallback. If KRU itself
+is unavailable, a reduced input uses smooth scaling. Run `kru_stats` to
+check the requested and active methods and all three sizes.
+`gpu_frame_time start` and `gpu_frame_time stop` also report frame counts,
+presentations, history resets, Split work and the temporal phase mask
+(`15` means all four phases). For diagnostics, `r_kru_tent_detail 0` selects
+the broad temporal filter alone and `r_kru_tent_tiled 0` selects the direct
+spatial kernel. Both switches default to 1 and are unsaved.
+
+The [benchmark instructions](bench-kru.md) describe the native no-AA
+baseline and the per-scene +3% median and +5% p95 GPU limits. Auto remains
+provisional until hardware testing qualifies a profile. See also the
+[Steam Deck settings](steam-deck.md#kru-with-2-tent).
+
+## Standalone TENT
+
 `r_tent` smooths edges in place of multisampling. The picture is drawn
 larger than it is wanted and brought down to its size through a tent: each
 pixel is the larger picture weighed by `W(x, y) = (1 - |x|)(1 - |y|)` about

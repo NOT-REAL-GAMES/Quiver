@@ -80,15 +80,27 @@ What a shot does at its furthest, before `v_weapon_recoil` and
 | Weapon | Nose up | Back | Camera up | Field of view |
 | --- | ---: | ---: | ---: | ---: |
 | Nailguns, Thunderbolt | 1.2° | 0.6 | 0.25° | -0.4° |
-| Glock 23 | 4° | 1.6 | 1.2° | -1.5° |
+| Glock 23 | 10° | 3.2 | 2° | -1.5° |
 | Grenade and rocket launcher | 7° | 3 | 1.5° | -3° |
 | Shotgun | 30° | 9 | 6° | -12° |
 | Double-barrelled shotgun | 55° | 14 | 11° | -22° |
 
-The Glock is what the shotgun's old flag carries now: one accurate shot, a
-short kick. The 30° shotgun blow is still in the code and is not what that
-flag does. The double-barrelled shotgun is unchanged, and unused by her. The
-weapon's springs turn 3.2 times a second and are loose enough to wobble two
+The Glock uses the shotgun's old flag. Its pitch and backward movement
+start 25 ms into the spring response so the kick is visible immediately.
+The camera, sway and earlier shots keep their own timing.
+
+The engine pack includes `progs/v_glock.mdx` and `progs/v_glock.md5anim`.
+The model faces forward with a 15° inward roll. Each shot pulls the
+`hammer` bone back for 40 ms, then blends it forward. The fixed
+`tag_flash` joint marks the origin of the flash and smoke.
+
+To rebuild the pose and animation, export the three meshes with `Bone`
+and `hammer` from Quiver AutoRig using the default −Y forward direction
+and no tangents. Run `python3 Misc/make_glock_viewmodel.py /path/to/glock.mdx`
+and rebuild Quiver. The conversion preserves the export's relative scale
+and vertex weights.
+
+The weapon's springs turn 3.2 times a second and are loose enough to wobble two
 or three times before they are still; the camera's and the field of view's
 settle sooner. Each step is the spring's exact solution, so it looks the
 same at any frame rate, and blows add: firing again before the weapon has

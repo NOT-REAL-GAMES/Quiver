@@ -25,6 +25,9 @@ kru;
 
 const uint KRU_LINEAR_COLOR = 1u;
 const uint KRU_LINEAR_DEPTH = 2u;
+const uint KRU_TEMPORAL_TENT = 4u;
+const uint KRU_TENT_BASE_ONLY = 8u;
+const uint KRU_SPATIAL_TENT = 16u;
 const uint64_t KRU_NO_WINNER = ~uint64_t (0);
 
 bool KruFinite (float value)

@@ -41,7 +41,7 @@ typedef struct { int player; } entity_t;
 static struct { entity_t viewent; } cl;
 static bool r_fullbright_cheatsafe,r_lightmap_cheatsafe;
 static struct { float value; } r_fullbright;
-static struct { float value; } r_viewmodel_minlight;
+static struct { float value; } r_viewmodel_minlight, r_viewmodel_eye_light;
 static bool R_EntityHasLeastLight(const entity_t *entity) { return entity->player; }
 '''
 body = '\n'.join(types)
@@ -92,7 +92,7 @@ int main(void) {
   uint32_t actual=kind<=PV_QUAKE3?
    flags_aliasubo_t(&header,entity,texture_alpha,alpha,editor,showtris,emission,lit,cutout):
    flags_md5ubo_t(&header,entity,texture_alpha,alpha,editor,showtris,emission,lit,cutout);
-  uint32_t expected=emission | ((texture_alpha||entity_alpha)&&!editor&&!showtris?0x20:0)
+  uint32_t expected=emission | (((texture_alpha&&!cutout)||entity_alpha)&&!editor&&!showtris?0x20:0)
    | (lit&&viewmodel&&floor?8:0) | (lit&&player?16:0) | (!editor&&debug?2:0)
    | (kind==PV_QUAKE3?4:0);
   assert(actual==expected); ++cases;

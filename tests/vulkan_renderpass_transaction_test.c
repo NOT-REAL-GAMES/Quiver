@@ -15,7 +15,10 @@ void Con_Printf (const char *fmt, ...) { (void)fmt; }
 void Cvar_SetValueQuick (cvar_t *var, float value) { var->value = value; }
 void GL_SetObjectName (uint64_t object, VkObjectType type, const char *name) { (void)object; (void)type; (void)name; }
 void R_RecordECSVisualCull (VkCommandBuffer commands) { (void)commands; }
-qboolean R_KRU_Active (void) { return false; }
+static qboolean kru_active;
+static VkImageView tent_view;
+qboolean R_KRU_Active (void) { return kru_active; }
+VkImageView R_Post_TentView (void) { return tent_view; }
 int r_framecount;
 uint32_t GL_RenderFrameSlot (void) { return 0; }
 void RCExperimentalCaptureFinish (VkCommandBuffer c, VkRenderPass p, VkFramebuffer f, uint32_t s, VkRenderPass mp, VkFramebuffer mf, uint32_t ms) { (void)c; (void)p; (void)f; (void)s; (void)mp; (void)mf; (void)ms; }
@@ -91,6 +94,15 @@ int main(void)
 	vulkan_globals.color_format = VK_FORMAT_R8G8B8A8_UNORM;
 	vulkan_globals.depth_format = VK_FORMAT_D24_UNORM_S8_UINT;
 	vulkan_globals.swap_chain_format = VK_FORMAT_R8G8B8A8_UNORM;
+	vid.render_width = vid.width; vid.render_height = vid.height;
+	vulkan_globals.sample_count = VK_SAMPLE_COUNT_1_BIT;
+	kru_active = true;
+	R_SetupRenderPasses (); assert (pending_layout.upscale);
+	kru_active = false; tent_view = (VkImageView)(uintptr_t)1;
+	R_SetupRenderPasses (); assert (pending_layout.upscale);
+	tent_view = VK_NULL_HANDLE;
+	R_SetupRenderPasses (); assert (!pending_layout.upscale);
+	vid.render_width = 320; vid.render_height = 200;
 	vulkan_globals.sample_count = VK_SAMPLE_COUNT_4_BIT;
 	/* Determine the real number of pass creations, including the warp pass. */
 	assert (R_TryCreateRenderPasses () == VK_SUCCESS); unsigned total = step;

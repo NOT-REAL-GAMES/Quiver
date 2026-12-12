@@ -556,8 +556,26 @@ static void R_KRU_SetupCamera (void)
 		!memcmp (previous->frame.viewport, viewport, sizeof (viewport)) && DotProduct (travel, travel) <= 128.0f * 128.0f &&
 		DotProduct (previous->forward, vpn) > 0.5f;
 
-	const uint32_t phase = serial % 16u + 1u;
-	const float jitter[2] = {R_KRU_Halton (phase, 2) - 0.5f, R_KRU_Halton (phase, 3) - 0.5f};
+	const kru_tent_mode_t tent = R_KRU_TentMode ();
+	float jitter[2];
+	if (tent == KRU_TENT_TEMPORAL)
+	{
+		/* The sample position is center minus the projection offset. Start a
+		 * fresh cycle after a cut, skipped scene, viewport or map change. */
+		static const float cycle[4][2] = {{0.25f, 0.25f}, {-0.25f, -0.25f}, {-0.25f, 0.25f}, {0.25f, -0.25f}};
+		camera->frame.phase = continuous ? (previous->frame.phase + 1u) % 4u : 0u;
+		memcpy (jitter, cycle[camera->frame.phase], sizeof (jitter));
+	}
+	else
+	{
+		/* The camera and motion pass are in raster pixels. Spatial TENT
+		 * covers twice as many of those along each KRU input axis. */
+		const float raster_scale = tent == KRU_TENT_SPATIAL ? 2.0f : 1.0f;
+		const uint32_t phase = serial % R_KRU_JITTER_PHASES + 1u;
+		camera->frame.phase = phase - 1;
+		jitter[0] = (R_KRU_Halton (phase, 2) - 0.5f) * raster_scale;
+		jitter[1] = (R_KRU_Halton (phase, 3) - 0.5f) * raster_scale;
+	}
 	const float clip_x = 2.0f * jitter[0] / viewport[2], clip_y = 2.0f * jitter[1] / viewport[3];
 	float view_projection[16];
 	memcpy (view_projection, vulkan_globals.view_projection_matrix, sizeof (view_projection));

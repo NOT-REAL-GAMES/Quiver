@@ -2,8 +2,8 @@
 """Exercise the actual frame recorder's optional radiance submission.
 
 The recorder is compiled with inert graphics stubs so this check does not
-need a display or modify game state. Only prepared and record-work steps are
-executed; no Vulkan command is sent to a device.
+need a display or modify game state. Exercise receiver fallback, synchronization
+and scene reconstruction without sending Vulkan commands to a device.
 """
 from pathlib import Path
 import subprocess
@@ -54,6 +54,10 @@ static uint32_t rc_experimental_model_subpass;
 static bool model_select_result;
 static unsigned model_selections;
 static uint32_t r_framecount = 12;
+static bool kru_active, expect_effects, expect_history;
+static uint32_t expect_width, expect_height;
+static int post_step = -1;
+static bool R_KRU_Active(void) { return kru_active; }
 static float receiver_divisor=2;
 static bool receiver_checkerboard, receiver_texture_filter, submitted_texture_filter;
 static bool receiver_active, submitted_half, submitted_checker, select_result, receiver_soft, submitted_soft;
@@ -66,7 +70,7 @@ static void R_RadianceRecordReceiverShadowFilterUse(float strength,float radius)
 static float RCReceiverFrame_ActiveShadowFilter(uint64_t frame) { assert(frame==r_framecount);return receiver_shadow_filter; }
 static float RCReceiverFrame_ActiveShadowFilterRadius(uint64_t frame) { assert(frame==r_framecount);return 12; }
 static bool RCReceiverFrame_ActiveSoftShadows(uint64_t frame) { assert(frame==r_framecount); return receiver_soft; }
-static uint64_t RCReceiverFrame_CompletedSerial(uint32_t frame) { return frame; }
+static uint64_t RCReceiverFrame_CompletedSerial(uint32_t frame) { return post_step>=0 ? frame-1 : frame; }
 static bool RCReceiverFrame_Active(uint64_t frame) { assert(frame==r_framecount); return receiver_active; }
 static float RCReceiverFrame_ActiveDivisor(uint64_t frame) { assert(frame==r_framecount); return receiver_divisor; }
 static bool RCReceiverFrame_ActiveCheckerboard(uint64_t frame) { assert(frame==r_framecount); return receiver_checkerboard; }
@@ -83,25 +87,60 @@ static bool GL_RadianceCommandsReady(void) { return ready; }
 static bool Sky_NeedStencil(void) { return false; }
 static void Sys_Error(const char *format, ...) { (void)format; abort(); }
 static void R_SubmitContexts(VkCommandBuffer cb, int first, int last) { (void)cb; (void)first; (void)last; ++classic_world; }
-static void R_ScreenEffects(cb_context_t *cb, bool enabled, end_rendering_parms_t *p) { (void)cb; (void)enabled; (void)p; abort(); }
-static void R_Post_RecordTent(cb_context_t *cb) { (void)cb; abort(); }
+static void R_ScreenEffects(cb_context_t *cb, bool enabled, end_rendering_parms_t *p) {
+    assert(p && cb == &vulkan_globals.primary_cb_contexts[PCBX_RENDER_PASSES]);
+    assert(post_step == 0 && enabled == expect_effects);
+    ++post_step;
+}
+static void R_Post_RecordTent(cb_context_t *cb) {
+    assert(cb == &vulkan_globals.primary_cb_contexts[PCBX_RENDER_PASSES]);
+    assert(post_step == 1 && !kru_active);
+    ++post_step;
+}
+static void R_KRU_Record(cb_context_t *cb, VkImage image, uint32_t frame, bool allow_history) {
+    assert(cb == &vulkan_globals.primary_cb_contexts[PCBX_RENDER_PASSES]);
+    assert(post_step == 1 && kru_active && image && image == vulkan_globals.color_buffers[0]);
+    assert(frame == r_framecount-1 && allow_history == expect_history);
+    ++post_step;
+}
 static void MarkRecorded(cb_context_t *cb) { assert(cb == &vulkan_globals.primary_cb_contexts[PCBX_RENDER_PASSES]); ++recorded; }
-static unsigned scene_barriers;
+static unsigned scene_barriers, ui_barriers;
 static bool expect_unanchored_transition;
 VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStageFlags src, VkPipelineStageFlags dst,
     VkDependencyFlags flags, uint32_t memories, const VkMemoryBarrier *memory, uint32_t buffers,
     const VkBufferMemoryBarrier *buffer, uint32_t images, const VkImageMemoryBarrier *image) {
-    (void)cb; (void)flags; (void)buffer; (void)image;
+    (void)cb; (void)flags; (void)buffer;
     assert(src & VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-    assert(dst == (expect_unanchored_transition ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT));
+    assert(src & VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    if (images) {
+        assert(!kru_active && post_step == 2 && !memories && !buffers && images == 1);
+        assert(dst == VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT && image->image == vulkan_globals.color_buffers[0]);
+        assert(image->oldLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL &&
+               image->newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
+               image->dstAccessMask == VK_ACCESS_SHADER_READ_BIT);
+        ++ui_barriers;
+        return;
+    }
+    VkPipelineStageFlags scene_stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    VkAccessFlags scene_access = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    if (kru_active) {
+        scene_stages |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        scene_access |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    }
+    assert(dst == (expect_unanchored_transition ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : scene_stages));
     assert(memories == 1 && !buffers && !images);
     assert(memory->srcAccessMask == (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT));
-    assert(memory->dstAccessMask == (expect_unanchored_transition ? VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT :
-        VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT));
+    assert(memory->dstAccessMask == (expect_unanchored_transition ? VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT : scene_access));
     ++scene_barriers;
 }
 VKAPI_ATTR void VKAPI_CALL vkCmdBeginRenderPass(VkCommandBuffer cb, const VkRenderPassBeginInfo *begin, VkSubpassContents contents) {
     (void)cb; assert(begin->renderPass && begin->framebuffer && contents == VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
+    if (post_step >= 0) {
+        const bool ui = begin->clearValueCount == 0;
+        assert(post_step == (ui ? 2 : 0));
+        assert(begin->renderArea.extent.width == (ui ? 1280u : expect_width));
+        assert(begin->renderArea.extent.height == (ui ? 800u : expect_height));
+    }
 }
 VKAPI_ATTR void VKAPI_CALL vkCmdEndRenderPass(VkCommandBuffer cb) { (void)cb; }
 '''
@@ -186,6 +225,42 @@ int main(void) {
     current_layout.samples = VK_SAMPLE_COUNT_1_BIT;
     R_RecordFrame(&parms, true, 0, submit, PCBX_NUM, NULL, NULL);
     assert(scene_barriers == 2);
+    /* Both combined TENT modes use KRU once after scene effects. Standalone
+       TENT takes the other branch and requires a scene-to-UI transition. */
+    current_layout.upscale = true;
+    vulkan_globals.color_buffers[0] = (VkImage)(uintptr_t)1;
+    VkFramebuffer scene[] = {framebuffer, (VkFramebuffer)(uintptr_t)2};
+    physical->framebuffers = scene; physical->framebuffer_count = 2;
+    physical_passes[MAIN_RENDER_PASS_STANDARD][1] = *physical;
+    physical_passes[MAIN_RENDER_PASS_STANDARD][1].attachment_count = 0;
+    frame->passes[1].target = FRAME_TARGET_UI;
+    frame->step_count = 5;
+    frame->steps[2] = (frame_step_t){.type=FRAME_SCREEN_EFFECTS};
+    frame->steps[3] = (frame_step_t){.type=FRAME_BEGIN_GRAPHICS, .pass=1};
+    frame->steps[4] = (frame_step_t){.type=FRAME_END_GRAPHICS, .pass=1};
+    enum { STANDALONE, SPATIAL, TEMPORAL };
+    for (int mode=STANDALONE; mode<=TEMPORAL; ++mode) for (int effect=0; effect<8; ++effect) {
+        kru_active = mode != STANDALONE;
+        expect_width = mode == TEMPORAL ? 640 : 1280;
+        expect_height = mode == TEMPORAL ? 400 : 800;
+        parms = (end_rendering_parms_t){.vid_width=1280, .vid_height=800, .render_width=expect_width, .render_height=expect_height};
+        switch (effect) {
+        case 1: parms.bloom=1; break;
+        case 2: parms.hdr_tonemap=true; break;
+        case 3: parms.render_warp=true; break;
+        case 4: parms.vid_palettize=true; break;
+        case 5: parms.ray_debug=true; break;
+        case 6: parms.menu=true; break;
+        case 7: parms.polyblend=true; parms.v_blend[3]=1; break;
+        }
+        expect_effects = effect != 0;
+        expect_history = effect < 3;
+        post_step = 0;
+        scene_barriers = ui_barriers = 0;
+        n = R_RecordFrame(&parms, true, 0, submit, PCBX_NUM, NULL, NULL);
+        assert(n == 1 && post_step == 2 && scene_barriers == 1);
+        assert(ui_barriers == (kru_active ? 0u : 1u));
+    }
     return 0;
 }
 '''
@@ -196,4 +271,4 @@ with tempfile.TemporaryDirectory(prefix='radiance-frame-submit-') as tmp:
     subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
                     '-I', str(root / 'Quake'), str(path / 'test.c'), '-lvulkan', '-o', str(path / 'test')], check=True)
     subprocess.run([str(path / 'test')], check=True)
-print('PASS: optional radiance command buffer submission and classic fallback')
+print('PASS: optional radiance submission, classic fallback, KRU and standalone TENT recording')

@@ -422,6 +422,22 @@ void SV_Box3D_Hold (int bodies)
 	sv_b3.held = q_max (0, sv_b3.held + bodies);
 }
 
+static void SV_Box3D_Trace (edict_t *ent, const vec3_t start, const vec3_t end, const boxw_trace_t *t, trace_t *trace)
+{
+	memset (trace, 0, sizeof (*trace));
+	trace->fraction = t->fraction;
+	trace->inopen = true;
+	for (int k = 0; k < 3; ++k)
+		trace->endpos[k] = start[k] + (end[k] - start[k]) * t->fraction;
+	if (t->fraction < 1)
+	{
+		VectorCopy (t->normal, trace->plane.normal);
+		trace->plane.dist = t->dist;
+		trace->contents = CONTENTS_SOLID;
+		trace->ent = ent;
+	}
+}
+
 qboolean SV_Box3D_Clip (edict_t *ent, const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, trace_t *trace)
 {
 	if (!sv_b3.world || qcvm != &sv.qcvm) return false;
@@ -429,18 +445,7 @@ qboolean SV_Box3D_Clip (edict_t *ent, const vec3_t start, const vec3_t mins, con
 	if (e >= sv_b3.room || (sv_b3.of[e].kind != SV_B3_LOOSE && sv_b3.of[e].kind != SV_B3_GONE)) return false;
 	boxw_trace_t t;
 	PhysB3_Sweep (sv_b3.world, sv_b3.of[e].body, start, end, mins, maxs, &t);
-	memset (trace, 0, sizeof (*trace));
-	trace->fraction = t.fraction;
-	trace->inopen = true;
-	for (int k = 0; k < 3; ++k)
-		trace->endpos[k] = start[k] + (end[k] - start[k]) * t.fraction;
-	if (t.fraction < 1)
-	{
-		VectorCopy (t.normal, trace->plane.normal);
-		trace->plane.dist = t.dist;
-		trace->contents = CONTENTS_SOLID;
-		trace->ent = ent;
-	}
+	SV_Box3D_Trace (ent, start, end, &t, trace);
 	return true;
 }
 
@@ -535,68 +540,96 @@ static qboolean SV_Box3D_LimitHolds (float below, float above, float sign, float
 	return false;
 }
 
-/* When At Limits: stop the player only if this walk would drive the hinge or
- * slider further into a stop. A push that swings or slides it off the stop
- * does not. No limits at all is the same as Off. */
-static qboolean SV_Box3D_LimitBlocks (edict_t *node, edict_t *walker, edict_t *thing, const vec3_t at)
+typedef struct
 {
+	vec3_t pivot, axis;
+	float  below, above;
+} sv_box3d_limits_t;
+
+/* A walk can overtake the swinging door several ticks before it comes
+ * to rest. While touching it, sweep the same player box against the stop
+ * in the direction of this move. Never put the player back out by hand:
+ * the usual slide move must still see the walls beside the door. */
+static qboolean SV_Box3D_HingeYields (edict_t *node, edict_t *walker, edict_t *thing, physb3_body_t body, const sv_box3d_limits_t *limit,
+	const vec3_t start, const vec3_t end, trace_t *trace)
+{
+	/* A driven brush uses the same shape for both sweeps. Its BSP hull
+	 * was expanded for a full-size player before the brush was turned. */
+	if (node != thing) SV_Box3D_Clip (node, start, walker->v.mins, walker->v.maxs, end, trace);
+	const qboolean hit = trace->fraction < 1;
+	if (hit && trace->plane.normal[2] > 0.7f) return false;
+	vec3_t move;
+	VectorSubtract (end, start, move);
+	move[2] = 0;
+	if (VectorNormalize (move) == 0) return !hit;
+
+	const float *at = hit ? trace->endpos : start;
+	vec3_t		 r, tangent;
+	VectorSubtract (at, limit->pivot, r);
+	CrossProduct (limit->axis, r, tangent);
+	const float sign = DotProduct (tangent, move);
+	const float eps = DEG2RAD (3.0f);
+	qboolean	held = SV_Box3D_LimitHolds (limit->below, limit->above, sign, eps, 8.0f);
+	if (!held && (limit->below <= eps || limit->above <= eps))
+	{
+		/* Coasting or sliding with no push off the stop cannot open it. */
+		vec3_t way;
+		float  speed;
+		held = !SV_Box3D_Wish (walker, thing, way, &speed) || SV_Box3D_LimitHolds (limit->below, limit->above, DotProduct (tangent, way), eps, 8.0f);
+	}
+	if (!held)
+	{
+		/* Keep pushing even when the far stop cuts this move short. A
+		 * sweep starting inside the swinging body has no entry hit. */
+		if (!hit && !PhysB3_Overlaps (sv_b3.world, body, start, walker->v.mins, walker->v.maxs)) return true;
+		SV_Box3D_Shove (walker, thing, node, body, at);
+	}
+	/* At rest use the same fixed surface on every tick. The live body
+	 * can overshoot and settle back across the player's skin. */
+	boxw_trace_t stop;
+	const qboolean upper = held ? limit->above < limit->below : sign > 0;
+	PhysB3_SweepHingeStop (sv_b3.world, body, upper, start, end, walker->v.mins, walker->v.maxs, &stop);
+	if (!held)
+	{
+		/* The player can get ahead of the moving face, but crossing it
+		 * with their centre would put the next push on the wrong side. */
+		boxw_trace_t centre;
+		PhysB3_Sweep (sv_b3.world, body, start, end, vec3_origin, vec3_origin, &centre);
+		if (centre.fraction < stop.fraction) stop = centre;
+	}
+	if (stop.fraction >= 1) return true;
+	SV_Box3D_Trace (thing, start, end, &stop, trace);
+	return false;
+}
+
+qboolean SV_Box3D_YieldToWalk (edict_t *thing, edict_t *walker, const vec3_t start, const vec3_t end, trace_t *trace)
+{
+	if (!walker || walker->v.movetype != MOVETYPE_WALK || !thing || thing->free || qcvm != &sv.qcvm || thing == qcvm->edicts || thing->stop_player) return false;
+	/* Either the node or the brush it drives can stop a walk. A fixed
+	 * joint never yields: its mode is Always. */
+	edict_t *node = SV_NodeLoader_Driver (thing);
+	if (!node) node = thing;
 	const physb3_body_t body = SV_Box3D_BodyOf (node);
-	float				below, above;
-	if (body < 0 || !PhysB3_JointRoom (sv_b3.world, body, &below, &above)) return false;
-	editor_joint_type_t type;
-	vec3_t				pivot, axis;
-	if (!SV_NodeLoader_Joint (node, &type, pivot, axis)) return true;
-	const qboolean slides = type == EDITOR_JOINT_PRISMATIC;
-	const float	   eps = slides ? 2.0f : 3.0f * 3.14159265f / 180.0f;
-	vec3_t		   way;
-	float		   speed, sign;
-	if (!walker || !SV_Box3D_Wish (walker, thing, way, &speed)) return SV_Box3D_LimitHolds (below, above, 0, eps, 0);
-	(void)speed;
-	if (slides) sign = DotProduct (way, axis);
-	else
+	int					mode = NODE_STOP_OFF;
+	if (!SV_NodeLoader_StopMode (node, &mode) && body < 0) return false;
+	if (mode == NODE_STOP_ALWAYS) return false;
+	sv_box3d_limits_t limit;
+	if (mode == NODE_STOP_LIMITS && body >= 0 && PhysB3_JointRoom (sv_b3.world, body, &limit.below, &limit.above))
 	{
-		vec3_t r, tangent, point;
-		if (at) VectorCopy (at, point);
-		else VectorCopy (walker->v.origin, point);
-		VectorSubtract (point, pivot, r);
-		CrossProduct (axis, r, tangent);
-		sign = DotProduct (tangent, way);
+		editor_joint_type_t type;
+		if (!SV_NodeLoader_Joint (node, &type, limit.pivot, limit.axis)) return false;
+		if (type == EDITOR_JOINT_REVOLUTE)
+			return SV_Box3D_HingeYields (node, walker, thing, body, &limit, start, end, trace);
+		vec3_t way;
+		float  speed;
+		const float sign = SV_Box3D_Wish (walker, thing, way, &speed) ? DotProduct (way, limit.axis) : 0;
+		if (SV_Box3D_LimitHolds (limit.below, limit.above, sign, 2.0f, 0.25f)) return false;
 	}
-	return SV_Box3D_LimitHolds (below, above, sign, eps, slides ? 0.25f : 8.0f);
-}
-
-qboolean SV_Box3D_Yields (const edict_t *hit, edict_t *walker, const vec3_t at)
-{
-	if (!hit || hit->free || !qcvm || qcvm != &sv.qcvm || hit == qcvm->edicts) return false;
-	/* A brush a node drives is that node. Either one's Stop Player holds.
-	 * A fixed joint never yields: its mode is Always. */
-	edict_t	  *node = SV_NodeLoader_Drives (hit) ? SV_NodeLoader_Driver (hit) : (edict_t *)hit;
-	int		   mode = NODE_STOP_OFF;
-	if (node && SV_NodeLoader_StopMode (node, &mode))
-	{
-		if (mode == NODE_STOP_ALWAYS || hit->stop_player) return false;
-		if (mode == NODE_STOP_LIMITS && SV_Box3D_LimitBlocks (node, walker, (edict_t *)hit, at)) return false;
-		return true;
-	}
-	/* A loose prop that is not a node. Off unless its entity says otherwise. */
-	return SV_Box3D_BodyOf (hit) >= 0 && !hit->stop_player;
-}
-
-void SV_Box3D_WalkInto (edict_t *player, edict_t *thing, const vec3_t at)
-{
-	if (!sv_b3.world || qcvm != &sv.qcvm || !player || player->v.movetype != MOVETYPE_WALK || !thing || thing->free) return;
-	edict_t *body_ent = thing;
-	if (SV_NodeLoader_Drives (thing))
-	{
-		body_ent = SV_NodeLoader_Driver (thing);
-		if (!body_ent) return;
-	}
-	editor_joint_type_t type;
-	vec3_t				pivot, axis;
-	if (SV_NodeLoader_Joint (body_ent, &type, pivot, axis) && type == EDITOR_JOINT_FIXED) return;
-	const physb3_body_t body = SV_Box3D_BodyOf (body_ent);
-	if (body < 0) return;
-	SV_Box3D_Shove (player, thing, body_ent, body, at);
+	const qboolean hit = trace->allsolid || trace->startsolid || trace->fraction < 1;
+	if (hit && !trace->startsolid && !trace->allsolid && trace->plane.normal[2] > 0.7f) return false;
+	if (hit && body >= 0)
+		SV_Box3D_Shove (walker, thing, node, body, trace->fraction < 1 ? trace->endpos : NULL);
+	return true;
 }
 
 void SV_Box3D_Shot (edict_t *hit, const vec3_t from, const vec3_t at, float impulse)

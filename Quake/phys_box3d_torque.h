@@ -60,4 +60,9 @@ void PhysB3_AngularVelocity (const physb3_t *world, physb3_body_t body, float ve
  * joint: a weld, and a joint whose limits are off, are not at a limit. */
 bool PhysB3_JointRoom (const physb3_t *world, physb3_body_t body, float *below, float *above);
 
+/* As PhysB3_Sweep, with a hinged body at its upper or lower stop. Does
+ * not move the body. A body without a limited hinge gives no hit. */
+void PhysB3_SweepHingeStop (const physb3_t *world, physb3_body_t body, bool upper, const float start[3], const float end[3], const float mins[3],
+	const float maxs[3], boxw_trace_t *trace);
+
 #endif

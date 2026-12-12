@@ -25,8 +25,17 @@ void CL_Blood_Init (void) {}
 refdef_t r_refdef;
 static int muzzle_fires, muzzle_smokes;
 static float muzzle_much;
-void R_MuzzleFire (vec3_t org, vec3_t dir, int count) { ++muzzle_fires; }
-void CL_Smoke_Muzzle (const vec3_t at, const vec3_t forward, float much) { ++muzzle_smokes; muzzle_much = much; }
+static qboolean muzzle_tagged;
+static vec3_t muzzle_origin, smoke_origin;
+qboolean R_ViewModelMuzzle (vec3_t at, vec3_t toward)
+{
+	if (!muzzle_tagged) return false;
+	at[0] = 27; at[1] = -5; at[2] = -4;
+	toward[0] = 1; toward[1] = toward[2] = 0;
+	return true;
+}
+void R_MuzzleFire (vec3_t org, vec3_t dir, int count) { ++muzzle_fires; VectorCopy (org, muzzle_origin); }
+void CL_Smoke_Muzzle (const vec3_t at, const vec3_t forward, float much) { ++muzzle_smokes; muzzle_much = much; VectorCopy (at, smoke_origin); }
 static qboolean smoke_replaces;
 static int explosions;
 static vec3_t exploded_where;
@@ -175,6 +184,8 @@ int main (void)
 	assert (cl_numvisedicts == 3 && allocated == 3);
 	assert (cl_visedicts[0] == &cl.entities[2] && cl_visedicts[1] == &cl.entities[3] && cl_visedicts[2] == &cl.entities[4]);
 	assert (effect_count == 2 && effect_order[0] == 2 && effect_order[1] == 3);
+	/* The order log only records this first relink. */
+	cl.entities[2].effects = cl.entities[3].effects = 0;
 	assert (cl.entities[4].alpha == 128);
 	int light_found = 0;
 	for (int i = 0; i < MAX_DLIGHTS; i++)
@@ -379,6 +390,8 @@ int main (void)
 	{
 		const int	 fires = muzzle_fires, smokes = muzzle_smokes, effects = cl.entities[2].effects, weapon = cl.stats[STAT_ACTIVEWEAPON];
 		const double newest = cl.mtime[0], older = cl.mtime[1];
+		const int viewentity = cl.viewentity;
+		cl.viewentity = 2;
 		cl.stats[STAT_ACTIVEWEAPON] = IT_SUPER_SHOTGUN;
 		CL_RelinkEntities ();
 		assert (muzzle_fires == fires && muzzle_smokes == smokes); /* no flash, no smoke */
@@ -387,6 +400,11 @@ int main (void)
 		CL_RelinkEntities ();
 		CL_RelinkEntities ();
 		assert (muzzle_fires == fires + 1 && muzzle_smokes == smokes + 1 && muzzle_much > 0);
+		assert (muzzle_origin[0] == 26 && muzzle_origin[1] == 0 && muzzle_origin[2] == -8);
+		assert (cl.viewent.lerp.snap_frames == 2);
+		/* A tagged flash follows the MDX marker and lets the return pose blend. */
+		cl.stats[STAT_ACTIVEWEAPON] = IT_SHOTGUN;
+		muzzle_tagged = true;
 		cl.mtime[1] = cl.mtime[0];
 		cl.mtime[0] += 0.1;
 		for (int i = 0; i < cl.num_entities; ++i)
@@ -394,14 +412,16 @@ int main (void)
 		CL_RelinkEntities ();
 		CL_RelinkEntities ();
 		assert (muzzle_fires == fires + 2 && muzzle_smokes == smokes + 2);
+		assert (muzzle_origin[0] == 27 && muzzle_origin[1] == -5 && muzzle_origin[2] == -4);
+		assert (VectorCompare (muzzle_origin, smoke_origin));
+		assert (cl.viewent.lerp.snap_frames == 1);
+		muzzle_tagged = false;
 		/* What throws lightning lets out none, in the player's own hand. */
-		if (cl.viewentity == 2)
-		{
-			cl.stats[STAT_ACTIVEWEAPON] = IT_LIGHTNING;
-			cl.entities[2].smoked_msgtime = 0;
-			CL_RelinkEntities ();
-			assert (muzzle_smokes == smokes + 2);
-		}
+		cl.stats[STAT_ACTIVEWEAPON] = IT_LIGHTNING;
+		cl.entities[2].smoked_msgtime = 0;
+		CL_RelinkEntities ();
+		assert (muzzle_smokes == smokes + 2);
+		cl.viewentity = viewentity;
 		for (int i = 0; i < cl.num_entities; ++i)
 			if (cl.entities[i].msgtime == cl.mtime[0]) cl.entities[i].msgtime = newest;
 		cl.mtime[0] = newest;

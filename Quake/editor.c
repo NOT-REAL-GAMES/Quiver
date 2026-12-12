@@ -1723,7 +1723,7 @@ static qboolean Editor_IsPlaytestRenderSetting (const cvar_t *var)
 		"vid", "r_radiance", "r_godrays", "r_lensflare", "r_dof", "r_ssao", "r_bloom", "r_tent"
 	};
 	static const char *const settings[] = {
-		"host_maxfps", "r_width", "r_height", "r_upscalefilter", "gamma", "contrast"
+		"host_maxfps", "r_width", "r_height", "r_upscalefilter", "r_kru_tent", "gamma", "contrast"
 	};
 	if (!(var->flags & (CVAR_ARCHIVE | CVAR_ARCHIVE_GAME)) || (var->flags & CVAR_USERDEFINED))
 		return false;

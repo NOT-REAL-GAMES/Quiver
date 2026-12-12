@@ -26,10 +26,11 @@ return.
 ## KRU temporal upscaling
 
 Open **Options → Video Options** and set **Upscaler** to **KRU temporal**.
-From Native, the menu selects a 40% render resolution, or 512×320 on the
+From Native with TENT off, the menu selects a 40% render resolution, or 512×320 on the
 Deck panel. You can then change **Render resolution** to trade image
 detail for performance. On supported hardware, choosing KRU from the
-menu also disables incompatible MSAA and tent sampling. KRU accumulates
+menu disables MSAA. With TENT already selected, the menu chooses
+640×400 and 2× TENT instead. KRU accumulates
 jittered scene samples in display-linear color and sharpens the output
 before the HUD is drawn. With the Radiance
 receiver active, KRU uses tracked rigid-object motion and discards history
@@ -45,10 +46,41 @@ figure has just uncovered is filled from the wall's own samples only, so
 walking past a figure leaves none of it on the wall behind. The view model
 stays with the view, not with the world behind it.
 
-KRU needs single-sample depth (`vid_fsaa 0`), `r_tent 0`, and Vulkan
+KRU needs single-sample depth (`vid_fsaa 0`) and Vulkan
 buffer atomics on 64-bit shader integers. When KRU is unavailable for the
 current video mode, the game uses the smooth filter. The smooth filter is
 also available directly with `r_upscalefilter 1`.
+
+## KRU with 2× TENT
+
+On the Deck panel, select KRU, then **Options → Graphics → Antialiasing →
+2x TENT**. The input changes to 640×400 for 1280×800 output. **AA mode**
+offers Spatial, Temporal and Auto. Auto currently selects Temporal to
+preserve detail at the lower raster cost. This is a provisional choice.
+The shipped `steamdeck.cfg` still selects plain KRU at 512×320.
+
+To try the combination after loading the profile, enter
+
+```cfg
+r_width 640
+r_height 400
+r_kru_tent 0
+r_tent_lighting 0
+r_tent 2
+kru_stats
+```
+
+Check `kru_stats` again after the next frame to see the active path.
+Use `r_kru_tent 1` for Spatial and `r_kru_tent 2` for Temporal.
+See [how the filters work](tent.md#kru-with-2-tent).
+
+For [uncapped performance tests](bench-kru.md), keep native no-AA lighting
+at scale 0.2 (256×160). Compare `r_radiance_resolution_scale 0.2` (128×80)
+and `0.4` (256×160) for both combined methods. Refine the scale for shadow
+detail and lighting stability within the +3% median and +5% p95 GPU
+limits across every scene. A recommendation needs measurements on the
+physical Deck and a final check with normal VSync restored. The results
+below cover the existing plain KRU profile.
 
 ## Controller controls
 

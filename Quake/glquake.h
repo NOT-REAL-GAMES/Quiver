@@ -576,6 +576,8 @@ typedef struct
 	VkSampler linear_sampler_lod_bias;
 	VkSampler point_aniso_sampler_lod_bias;
 	VkSampler linear_aniso_sampler_lod_bias;
+	VkSampler cutout_sampler;
+	float	  cutout_mip_scale;
 
 	// Matrices
 	float projection_matrix[16];

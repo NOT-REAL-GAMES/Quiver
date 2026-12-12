@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "bgmusic.h"
 #include "in_sdl.h"
 #include "r_ssao.h"
+#include "r_kru.h"
 #include "radiance_runtime.h"
 
 void (*vid_menucmdfn) (void); // johnfitz
@@ -2228,6 +2229,16 @@ static void M_GraphicsOptions_ChooseNextTentScale (int dir)
 /* Multisample, supersample where the device can, and the tent in place of both. */
 static void M_GraphicsOptions_ChooseNextAAMode (int dir)
 {
+	if (VID_KRURequested ())
+	{
+		/* KRU's sample count is fixed. Changing the method also enables
+		 * it, while the samples row toggles AA without losing the choice. */
+		int mode = (int)CLAMP (0, r_kru_tent.value, 2);
+		mode = (mode + (dir > 0 ? 1 : 2)) % 3;
+		Cvar_SetValueQuick (&r_kru_tent, (float)mode);
+		VID_SelectKRUTent (true);
+		return;
+	}
 	const qboolean supersample = vulkan_globals.device_features.sampleRateShading;
 	int			   mode = r_tent.value > 1 ? 2 : (supersample && (int)vid_fsaamode.value != 0) ? 1 : 0;
 	do
@@ -2355,6 +2366,11 @@ static void M_GraphicsOptions_AdjustSliders (int dir, qboolean mouse)
 	}
 	break;
 	case GRAPHICS_OPT_ANTIALIASING_SAMPLES:
+		if (VID_KRURequested ())
+		{
+			VID_SelectKRUTent (r_tent.value <= 1);
+			break;
+		}
 		if (r_tent.value > 1)
 		{
 			M_GraphicsOptions_ChooseNextTentScale (dir);
@@ -2535,15 +2551,24 @@ static void M_GraphicsOptions_Draw (cb_context_t *cbx)
 
 	M_PreviewRow (cbx, GRAPHICS_OPT_ANTIALIASING_SAMPLES, top + CHARACTER_SIZE * GRAPHICS_OPT_ANTIALIASING_SAMPLES);
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GRAPHICS_OPT_ANTIALIASING_SAMPLES, "Antialiasing");
-	M_Print (
-		cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GRAPHICS_OPT_ANTIALIASING_SAMPLES,
-		r_tent.value > 1 ? va ("%gx size", r_tent.value) : ((int)vid_fsaa.value >= 2) ? va ("%ix", CLAMP (2, (int)vid_fsaa.value, 16)) : "off");
+	const bool kru = VID_KRURequested ();
+	const char *samples = r_tent.value > 1 ? va ("%gx size", r_tent.value) :
+		((int)vid_fsaa.value >= 2) ? va ("%ix", CLAMP (2, (int)vid_fsaa.value, 16)) : "off";
+	const char *method = r_tent.value > 1 ? "2x2 tent" :
+		(((int)vid_fsaamode.value == 0) || !vulkan_globals.device_features.sampleRateShading) ? "Multisample" : "Supersample";
+	if (kru)
+	{
+		samples = r_tent.value > 1 ? "2x TENT" : "off";
+		method = VID_KRUTentPreference () == KRU_TENT_SPATIAL ? "Spatial" : "Temporal";
+		if (r_kru_tent.value == 0) method = VID_KRUTentPreference () == KRU_TENT_SPATIAL ? "Auto Spatial" : "Auto Temp.";
+		if (r_tent.value > 1 && R_KRU_TentMode () == KRU_TENT_OFF)
+			samples = R_KRU_Active () ? "Plain KRU" : "off (no KRU)";
+	}
+	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GRAPHICS_OPT_ANTIALIASING_SAMPLES, samples);
 
 	M_PreviewRow (cbx, GRAPHICS_OPT_ANTIALIASING_MODE, top + CHARACTER_SIZE * GRAPHICS_OPT_ANTIALIASING_MODE);
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GRAPHICS_OPT_ANTIALIASING_MODE, "AA mode");
-	M_Print (
-		cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GRAPHICS_OPT_ANTIALIASING_MODE,
-		r_tent.value > 1 ? "2x2 tent" : (((int)vid_fsaamode.value == 0) || !vulkan_globals.device_features.sampleRateShading) ? "Multisample" : "Supersample");
+	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GRAPHICS_OPT_ANTIALIASING_MODE, method);
 
 	M_PreviewRow (cbx, GRAPHICS_OPT_ANISOTROPY, top + CHARACTER_SIZE * GRAPHICS_OPT_ANISOTROPY);
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GRAPHICS_OPT_ANISOTROPY, "Anisotropic");

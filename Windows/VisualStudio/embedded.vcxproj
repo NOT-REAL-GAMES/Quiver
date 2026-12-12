@@ -337,8 +337,16 @@ if errorlevel 1 exit /b 1
 "$(VULKAN_SDK)\bin\glslangValidator.exe" -g -V --target-env vulkan1.1 -DKRU_OBJECT_MOTION=1 "%(FullPath)" -o "$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_motion_objects.comp.spv"
 if errorlevel 1 exit /b 1
 "$(SolutionDir)\Build-bintoc\$(PlatformShortName)\$(Configuration)\bintoc.exe" "$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_motion_objects.comp.spv" kru_motion_objects_comp_spv "$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_motion_objects.comp.c"
+if errorlevel 1 exit /b 1
+"$(VULKAN_SDK)\bin\glslangValidator.exe" -g -V --target-env vulkan1.1 -DKRU_SPATIAL_TENT=1 "%(FullPath)" -o "$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_spatial.comp.spv"
+if errorlevel 1 exit /b 1
+"$(SolutionDir)\Build-bintoc\$(PlatformShortName)\$(Configuration)\bintoc.exe" "$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_spatial.comp.spv" kru_spatial_comp_spv "$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_spatial.comp.c"
+if errorlevel 1 exit /b 1
+"$(VULKAN_SDK)\bin\glslangValidator.exe" -g -V --target-env vulkan1.1 -DKRU_SPATIAL_TENT=1 -DKRU_OBJECT_MOTION=1 "%(FullPath)" -o "$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_spatial_objects.comp.spv"
+if errorlevel 1 exit /b 1
+"$(SolutionDir)\Build-bintoc\$(PlatformShortName)\$(Configuration)\bintoc.exe" "$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_spatial_objects.comp.spv" kru_spatial_objects_comp_spv "$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_spatial_objects.comp.c"
 if errorlevel 1 exit /b 1</Command>
-      <Outputs Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_motion.comp.c;$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_motion_objects.comp.c</Outputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_motion.comp.c;$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_motion_objects.comp.c;$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_spatial.comp.c;$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_spatial_objects.comp.c</Outputs>
       <Command Condition="'$(Configuration)|$(Platform)'=='Release|x64'">"$(VULKAN_SDK)\bin\glslangValidator.exe" -V --target-env vulkan1.1 "%(FullPath)" -o "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion.comp.spv"
 if errorlevel 1 exit /b 1
 "$(VULKAN_SDK)\bin\spirv-opt.exe" -Os --canonicalize-ids --strip-debug "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion.comp.spv" -o "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion.comp.spv"
@@ -350,8 +358,20 @@ if errorlevel 1 exit /b 1
 "$(VULKAN_SDK)\bin\spirv-opt.exe" -Os --canonicalize-ids --strip-debug "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion_objects.comp.spv" -o "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion_objects.comp.spv"
 if errorlevel 1 exit /b 1
 "$(SolutionDir)\Build-bintoc\$(PlatformShortName)\$(Configuration)\bintoc.exe" "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion_objects.comp.spv" kru_motion_objects_comp_spv "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion_objects.comp.c"
+if errorlevel 1 exit /b 1
+"$(VULKAN_SDK)\bin\glslangValidator.exe" -V --target-env vulkan1.1 -DKRU_SPATIAL_TENT=1 "%(FullPath)" -o "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_spatial.comp.spv"
+if errorlevel 1 exit /b 1
+"$(VULKAN_SDK)\bin\spirv-opt.exe" -Os --canonicalize-ids --strip-debug "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_spatial.comp.spv" -o "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_spatial.comp.spv"
+if errorlevel 1 exit /b 1
+"$(SolutionDir)\Build-bintoc\$(PlatformShortName)\$(Configuration)\bintoc.exe" "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_spatial.comp.spv" kru_spatial_comp_spv "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_spatial.comp.c"
+if errorlevel 1 exit /b 1
+"$(VULKAN_SDK)\bin\glslangValidator.exe" -V --target-env vulkan1.1 -DKRU_SPATIAL_TENT=1 -DKRU_OBJECT_MOTION=1 "%(FullPath)" -o "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_spatial_objects.comp.spv"
+if errorlevel 1 exit /b 1
+"$(VULKAN_SDK)\bin\spirv-opt.exe" -Os --canonicalize-ids --strip-debug "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_spatial_objects.comp.spv" -o "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_spatial_objects.comp.spv"
+if errorlevel 1 exit /b 1
+"$(SolutionDir)\Build-bintoc\$(PlatformShortName)\$(Configuration)\bintoc.exe" "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_spatial_objects.comp.spv" kru_spatial_objects_comp_spv "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_spatial_objects.comp.c"
 if errorlevel 1 exit /b 1</Command>
-      <Outputs Condition="'$(Configuration)|$(Platform)'=='Release|x64'">$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion.comp.c;$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion_objects.comp.c</Outputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='Release|x64'">$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion.comp.c;$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion_objects.comp.c;$(SolutionDir)..\..\Shaders\Compiled\Release\kru_spatial.comp.c;$(SolutionDir)..\..\Shaders\Compiled\Release\kru_spatial_objects.comp.c</Outputs>
     </CustomBuild>
     <CustomBuild Include="..\..\Shaders\kru_splat.comp">
       <FileType>Document</FileType>

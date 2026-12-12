@@ -62,16 +62,16 @@ static void ToUnits (b3Vec3 v, float out[3])
 
 /* A turn about one axis. Box3D's own is made with a sine of its own, the
  * same on every machine and a third of a degree out at worst. */
-static b3Quat AboutAxis (int axis, float degrees)
+static b3Quat AboutAxis (int axis, float radians)
 {
-	b3Quat q = {{0, 0, 0}, cosf (degrees * DEG * 0.5f)};
-	(&q.v.x)[axis] = sinf (degrees * DEG * 0.5f);
+	b3Quat q = {{0, 0, 0}, cosf (radians * 0.5f)};
+	(&q.v.x)[axis] = sinf (radians * 0.5f);
 	return q;
 }
 
 void PhysB3_AnglesToQuat (const float angles[3], float quat[4])
 {
-	const b3Quat yaw = AboutAxis (2, angles[1]), pitch = AboutAxis (1, angles[0]), roll = AboutAxis (0, angles[2]);
+	const b3Quat yaw = AboutAxis (2, angles[1] * DEG), pitch = AboutAxis (1, angles[0] * DEG), roll = AboutAxis (0, angles[2] * DEG);
 	const b3Quat q = b3NormalizeQuat (b3MulQuat (yaw, b3MulQuat (pitch, roll)));
 	quat[0] = q.v.x;
 	quat[1] = q.v.y;
@@ -888,35 +888,30 @@ bool PhysB3_Overlaps (const physb3_t *w, physb3_body_t body, const float origin[
 	return b3Body_OverlapShape (slot->id, ToMetres (origin), &proxy, b3DefaultQueryFilter (), b3Body_GetTransform (slot->id));
 }
 
-void PhysB3_Sweep (const physb3_t *w, physb3_body_t body, const float start[3], const float end[3], const float mins[3], const float maxs[3], boxw_trace_t *trace)
+static void SweepAt (b3BodyId id, b3WorldTransform at, const float start[3], const float end[3], const float mins[3], const float maxs[3], boxw_trace_t *trace)
 {
-	memset (trace, 0, sizeof (*trace));
-	trace->fraction = 1;
-	physb3_slot_t *slot = Slot (w, body);
-	if (!slot) return;
 	const float way[3] = {end[0] - start[0], end[1] - start[1], end[2] - start[2]};
 	const float length = sqrtf (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
-	const b3WorldTransform at = b3Body_GetTransform (slot->id);
-	const b3QueryFilter	   filter = b3DefaultQueryFilter ();
-	const b3Vec3		   origin = ToMetres (start);
-	b3Vec3				   points[8];
-	const b3ShapeProxy	   proxy = BoxProxy (mins, maxs, points);
+	const b3QueryFilter filter = b3DefaultQueryFilter ();
+	const b3Vec3		origin = ToMetres (start);
+	b3Vec3				points[8];
+	const b3ShapeProxy	proxy = BoxProxy (mins, maxs, points);
 	/* In it already: on its way out, or put there by the body. The body is
 	 * pushed off it, if it is a player's, by the box Box3D has of it. */
-	if (b3Body_OverlapShape (slot->id, origin, &proxy, filter, at)) return;
+	if (b3Body_OverlapShape (id, origin, &proxy, filter, at)) return;
 	if (length < 1e-4f) return;
 	b3BodyCastResult hit;
 	float			 fraction;
 	if (proxy.count == 1)
 	{
-		hit = b3Body_CastRay (slot->id, b3Add (origin, points[0]), ToMetres (way), filter, 1, at);
+		hit = b3Body_CastRay (id, b3Add (origin, points[0]), ToMetres (way), filter, 1, at);
 		fraction = hit.fraction - POINT_SKIN / length;
 	}
 	else
 	{
 		/* It may begin a little off the body, where the last move left it:
 		 * from there only a move that goes nearer is stopped. */
-		hit = b3Body_CastShape (slot->id, origin, &proxy, ToMetres (way), filter, 1, true, at);
+		hit = b3Body_CastShape (id, origin, &proxy, ToMetres (way), filter, 1, true, at);
 		fraction = hit.fraction;
 	}
 	if (!hit.hit) return;
@@ -927,6 +922,32 @@ void PhysB3_Sweep (const physb3_t *w, physb3_body_t body, const float start[3], 
 	float point[3];
 	ToUnits (hit.point, point);
 	trace->dist = trace->normal[0] * point[0] + trace->normal[1] * point[1] + trace->normal[2] * point[2];
+}
+
+void PhysB3_Sweep (const physb3_t *w, physb3_body_t body, const float start[3], const float end[3], const float mins[3], const float maxs[3], boxw_trace_t *trace)
+{
+	*trace = (boxw_trace_t){.fraction = 1};
+	const physb3_slot_t *slot = Slot (w, body);
+	if (slot) SweepAt (slot->id, b3Body_GetTransform (slot->id), start, end, mins, maxs, trace);
+}
+
+void PhysB3_SweepHingeStop (const physb3_t *w, physb3_body_t body, bool upper, const float start[3], const float end[3], const float mins[3],
+	const float maxs[3], boxw_trace_t *trace)
+{
+	*trace = (boxw_trace_t){.fraction = 1};
+	const physb3_slot_t *slot = Slot (w, body);
+	b3JointId			 joint;
+	if (!slot || !slot->anchored || !b3Body_GetJoints (slot->anchor, &joint, 1) || b3Joint_GetType (joint) != b3_revoluteJoint ||
+		!b3RevoluteJoint_IsLimitEnabled (joint)) return;
+
+	/* The two joint frames coincide at rest. Turn the anchor frame about
+	 * its local Z, then undo the body's local frame. This keeps the stop
+	 * fixed even if the solver lets the hinge drift a little. */
+	const float		 angle = upper ? b3RevoluteJoint_GetUpperLimit (joint) : b3RevoluteJoint_GetLowerLimit (joint);
+	b3WorldTransform frame = b3MulWorldTransforms (b3Body_GetTransform (slot->anchor), b3Joint_GetLocalFrameA (joint));
+	frame.q = b3MulQuat (frame.q, AboutAxis (2, angle));
+	const b3WorldTransform stop = b3MulWorldTransforms (frame, b3InvertTransform (b3Joint_GetLocalFrameB (joint)));
+	SweepAt (slot->id, stop, start, end, mins, maxs, trace);
 }
 
 int PhysB3_Bodies (const physb3_t *w, int *awake)

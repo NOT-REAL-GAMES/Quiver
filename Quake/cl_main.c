@@ -484,6 +484,10 @@ void CL_SignonReply (void)
 
 	case 4:
 		SCR_EndLoadingPlaque (); // allow normal screen updates
+		/* Begin a local benchmark on the same simulation tick on every
+		 * run. Queuing the waits before signon blocks the loading handshake. */
+		if (sv.active && COM_CheckParm ("-benchmark-on-signon"))
+			Cbuf_AddText ("exec benchmark_route.cfg\n");
 		break;
 	}
 }
@@ -628,15 +632,15 @@ static int			cl_ragdoll_count, cl_ragdoll_capacity;
 /* A gun that has been fired lets fire and smoke out of its muzzle. The
  * player's own, seen from behind it, lets out as much as the weapon in the
  * hand does, where the weapon is drawn; anything else's is where its flash
- * is. What throws lightning or is swung smokes not at all. */
-static void CL_GunSmoke (const entity_t *ent, int entity, vec3_t forward)
+ * is. Return true for a viewmodel with a separate, tagged flash. */
+static qboolean CL_GunSmoke (const entity_t *ent, int entity, vec3_t forward)
 {
-	if (cl.paused) return;
+	if (cl.paused) return false;
 	vec3_t at, toward;
 	float  much = 0.7f;
+	qboolean tagged = false;
 	if (entity == cl.viewentity && !chase_active.value)
 	{
-		vec3_t right, up;
 		switch (cl.stats[STAT_ACTIVEWEAPON])
 		{
 		case IT_SHOTGUN:
@@ -658,11 +662,16 @@ static void CL_GunSmoke (const entity_t *ent, int entity, vec3_t forward)
 			much = 1.2f;
 			break;
 		default:
-			return;
+			return false;
 		}
-		AngleVectors (cl.viewangles, toward, right, up);
-		VectorMA (r_refdef.vieworg, 26, toward, at);
-		VectorMA (at, -8, up, at);
+		tagged = R_ViewModelMuzzle (at, toward);
+		if (!tagged)
+		{
+			vec3_t right, up;
+			AngleVectors (cl.viewangles, toward, right, up);
+			VectorMA (r_refdef.vieworg, 26, toward, at);
+			VectorMA (at, -8, up, at);
+		}
 	}
 	else
 	{
@@ -672,6 +681,7 @@ static void CL_GunSmoke (const entity_t *ent, int entity, vec3_t forward)
 	}
 	R_MuzzleFire (at, toward, 6 + (int)(14 * much));
 	CL_Smoke_Muzzle (at, toward, much);
+	return tagged;
 }
 
 /* `between` is how far this frame is from the server's tick before last to
@@ -1255,6 +1265,7 @@ void CL_RelinkEntities (void)
 		if (ent->effects & EF_MUZZLEFLASH)
 		{
 			vec3_t fv, rv, uv;
+			qboolean tagged = false;
 
 			dl = CL_AllocDlight (i);
 			VectorCopy (ent->origin, dl->origin);
@@ -1269,7 +1280,7 @@ void CL_RelinkEntities (void)
 			if (ent->smoked_msgtime != ent->msgtime)
 			{
 				ent->smoked_msgtime = ent->msgtime;
-				CL_GunSmoke (ent, i, fv);
+				tagged = CL_GunSmoke (ent, i, fv);
 			}
 
 			// johnfitz -- assume muzzle flash accompanied by muzzle flare, which looks bad when lerped:
@@ -1286,7 +1297,8 @@ void CL_RelinkEntities (void)
 					{
 						cl.viewent.lerp.prev_frame = cl.viewent.frame;
 						cl.viewent.lerp.frame_change_time = 0;
-						cl.viewent.lerp.snap_frames = 2;
+						// A separate flash leaves no model flare to smear on the way back.
+						cl.viewent.lerp.snap_frames = tagged ? 1 : 2;
 						cl.viewent.lerp.snap_msgtime = ent->msgtime;
 					}
 				}

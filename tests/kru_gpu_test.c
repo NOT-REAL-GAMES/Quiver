@@ -1,184 +1,9 @@
 /* Deterministic fixtures for the production upscaling shaders. */
-#include <vulkan/vulkan.h>
-#include <stdbool.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-/* The shared fixture setup needs two extra device features for these shaders. */
-static VkResult create_atomic_device (VkPhysicalDevice physical, const VkDeviceCreateInfo *info,
-	const VkAllocationCallbacks *allocator, VkDevice *device)
-{
-	const char *extension = VK_KHR_SHADER_ATOMIC_INT64_EXTENSION_NAME;
-	uint32_t count = 0;
-	VkResult result = vkEnumerateDeviceExtensionProperties (physical, NULL, &count, NULL);
-	if (result != VK_SUCCESS)
-		return result;
-	VkExtensionProperties *extensions = calloc (count, sizeof (*extensions));
-	if (count && !extensions)
-		return VK_ERROR_OUT_OF_HOST_MEMORY;
-	result = vkEnumerateDeviceExtensionProperties (physical, NULL, &count, extensions);
-	bool available = false;
-	for (uint32_t i = 0; result == VK_SUCCESS && i < count; ++i)
-		available |= strcmp (extensions[i].extensionName, extension) == 0;
-	free (extensions);
-	if (result != VK_SUCCESS)
-		return result;
-	VkPhysicalDeviceShaderAtomicInt64Features atomic = {
-		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES};
-	VkPhysicalDeviceFeatures2 features = {
-		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &atomic};
-	if (available)
-		vkGetPhysicalDeviceFeatures2 (physical, &features);
-	if (!available || !features.features.shaderInt64 || !atomic.shaderBufferInt64Atomics ||
-		!features.features.shaderStorageImageExtendedFormats)
-	{
-		puts ("SKIP: Vulkan device lacks KRU storage image or buffer int64 atomic support");
-		exit (77);
-	}
-	const VkPhysicalDeviceFeatures enabled = {.shaderInt64 = VK_TRUE, .shaderStorageImageExtendedFormats = VK_TRUE};
-	atomic.shaderSharedInt64Atomics = VK_FALSE;
-	VkDeviceCreateInfo request = *info;
-	request.pNext = &atomic;
-	request.pEnabledFeatures = &enabled;
-	request.enabledExtensionCount = 1;
-	request.ppEnabledExtensionNames = &extension;
-	return vkCreateDevice (physical, &request, allocator, device);
-}
-
-#define vkCreateDevice create_atomic_device
-#include "volume_gpu_test.h"
-#undef vkCreateDevice
-
-typedef struct
-{
-	VkImage image;
-	VkImageView view;
-	VkDeviceMemory memory;
-	VkExtent3D extent;
-} test_image_t;
-
-static const VkImageSubresourceRange one_color_level = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-
-static test_image_t make_image (uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage)
-{
-	test_image_t image = {.extent = {width, height, 1}};
-	const VkImageCreateInfo info = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-		.imageType = VK_IMAGE_TYPE_2D, .format = format, .extent = image.extent,
-		.mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
-		.tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage, .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
-	OK (vkCreateImage (dev, &info, NULL, &image.image));
-	VkMemoryRequirements requirements;
-	vkGetImageMemoryRequirements (dev, image.image, &requirements);
-	const VkMemoryAllocateInfo allocation = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-		.allocationSize = requirements.size,
-		.memoryTypeIndex = memory_of (requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-	OK (vkAllocateMemory (dev, &allocation, NULL, &image.memory));
-	OK (vkBindImageMemory (dev, image.image, image.memory, 0));
-	const VkImageViewCreateInfo view = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-		.image = image.image, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = format,
-		.subresourceRange = one_color_level};
-	OK (vkCreateImageView (dev, &view, NULL, &image.view));
-	VkCommandBuffer command = begin ();
-	const VkImageMemoryBarrier ready = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-		.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
-		.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-		.image = image.image, .subresourceRange = one_color_level};
-	vkCmdPipelineBarrier (command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-		0, 0, NULL, 0, NULL, 1, &ready);
-	run (command);
-	return image;
-}
-
-static void sync_commands (VkCommandBuffer command, VkPipelineStageFlags src_stage,
-	VkPipelineStageFlags dst_stage, VkAccessFlags src_access, VkAccessFlags dst_access)
-{
-	const VkMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-		.srcAccessMask = src_access, .dstAccessMask = dst_access};
-	vkCmdPipelineBarrier (command, src_stage, dst_stage, 0, 1, &barrier, 0, NULL, 0, NULL);
-}
-
-static void upload_image (const test_image_t *image, const void *data, size_t size)
-{
-	VkDeviceMemory memory;
-	VkBuffer staging = buffer_of (size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &memory);
-	void *mapped;
-	OK (vkMapMemory (dev, memory, 0, size, 0, &mapped));
-	memcpy (mapped, data, size);
-	vkUnmapMemory (dev, memory);
-	VkCommandBuffer command = begin ();
-	const VkBufferImageCopy copy = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-		.imageExtent = image->extent};
-	sync_commands (command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-		VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-	vkCmdCopyBufferToImage (command, staging, image->image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
-	sync_commands (command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-		VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-	run (command);
-	vkDestroyBuffer (dev, staging, NULL);
-	vkFreeMemory (dev, memory, NULL);
-}
-
-static void read_image (const test_image_t *image, void *data, size_t size)
-{
-	VkDeviceMemory memory;
-	VkBuffer staging = buffer_of (size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &memory);
-	VkCommandBuffer command = begin ();
-	const VkBufferImageCopy copy = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-		.imageExtent = image->extent};
-	sync_commands (command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-		VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-	vkCmdCopyImageToBuffer (command, image->image, VK_IMAGE_LAYOUT_GENERAL, staging, 1, &copy);
-	sync_commands (command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-		VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
-	run (command);
-	void *mapped;
-	OK (vkMapMemory (dev, memory, 0, size, 0, &mapped));
-	memcpy (data, mapped, size);
-	vkUnmapMemory (dev, memory);
-	vkDestroyBuffer (dev, staging, NULL);
-	vkFreeMemory (dev, memory, NULL);
-}
-
-static void free_image (test_image_t *image)
-{
-	vkDestroyImageView (dev, image->view, NULL);
-	vkDestroyImage (dev, image->image, NULL);
-	vkFreeMemory (dev, image->memory, NULL);
-}
-
-static VkSampler sampler_clamp (VkFilter filter)
-{
-	const VkSamplerCreateInfo info = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-		.magFilter = filter, .minFilter = filter, .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
-		.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-		.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-		.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
-	VkSampler result;
-	OK (vkCreateSampler (dev, &info, NULL, &result));
-	return result;
-}
+#include "kru_gpu_test.h"
 
 static VkPipeline test_pipeline (VkPipelineLayout layout, const char *path)
 {
-	VkShaderModule module = shader_of (path);
-	const VkComputePipelineCreateInfo info = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-		.stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-			.stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = module, .pName = "main"},
-		.layout = layout};
-	VkPipeline pipeline;
-	OK (vkCreateComputePipelines (dev, VK_NULL_HANDLE, 1, &info, NULL, &pipeline));
-	vkDestroyShaderModule (dev, module, NULL);
-	return pipeline;
-}
-
-static float read_half (uint16_t bits)
-{
-	const int exponent = (bits >> 10) & 31, mantissa = bits & 1023;
-	const float value = exponent == 31 ? (mantissa ? NAN : INFINITY) :
-		exponent ? ldexpf ((float)(mantissa + 1024), exponent - 25) : ldexpf ((float)mantissa, -24);
-	return (bits & 0x8000) ? -value : value;
+	return test_pipeline_specialized (layout, path, NULL);
 }
 
 typedef struct
@@ -197,7 +22,7 @@ enum
 	WINNERS, NEXT_COLOR, NEXT_STATS, NEXT_GEOMETRY, BINDINGS
 };
 enum { WIDTH = 8, HEIGHT = 6, OUT_WIDTH = 16, OUT_HEIGHT = 12 };
-enum { KRU_LINEAR_COLOR = 1, KRU_LINEAR_DEPTH = 2 };
+enum { KRU_LINEAR_COLOR = 1, KRU_LINEAR_DEPTH = 2, KRU_TEMPORAL_TENT = 4, KRU_TENT_BASE_ONLY = 8, KRU_SPATIAL_TENT = 16 };
 
 typedef struct
 {
@@ -677,6 +502,296 @@ static double fetch_color (const frame_t *frame, int x, int y, int channel)
 	return frame->color[clamp_pixel (y, HEIGHT) * WIDTH + clamp_pixel (x, WIDTH)][channel];
 }
 
+/* The virtual 2B lattice visited in projection order. */
+static const int tent_phase[4][2] = {{0, 0}, {1, 1}, {1, 0}, {0, 1}};
+
+static void set_tent_phase (fixture_t *f, int phase)
+{
+	for (int axis = 0; axis < 2; ++axis)
+		f->parameters.jitter[axis] = tent_phase[phase][axis] ? -0.25f : 0.25f;
+}
+
+/* Independent scatter reference. Clamp on the full lattice before selecting
+ * this frame's phase. The shader instead gathers three coarse taps per axis. */
+static void tent_axis (int p, int size, int parity, double *base, double *narrow)
+{
+	static const int spatial[4] = {1, 3, 3, 1}, display[3] = {1, 6, 1};
+	const double u = (p + 0.5) / 2.0 - 0.5;
+	const int first = (int)floor (u);
+	for (int b = first; b <= first + 1; ++b)
+		for (int j = 0; j < 4; ++j)
+		{
+			const int address = clamp_pixel (2 * clamp_pixel (b, size) - 1 + j, 2 * size);
+			if (address % 2 == parity)
+				base[address / 2] += (1.0 - fabs (u - b)) * spatial[j] / 8.0;
+		}
+	for (int j = 0; j < 3; ++j)
+	{
+		const int address = clamp_pixel (p - 1 + j, 2 * size);
+		if (address % 2 == parity)
+			narrow[address / 2] += display[j] / 8.0;
+	}
+}
+
+static void check_tent_filters (fixture_t *f)
+{
+	const kru_push_t saved = f->parameters;
+	const unsigned flags = KRU_LINEAR_COLOR | KRU_LINEAR_DEPTH | KRU_TEMPORAL_TENT;
+	/* No history, half detail, full detail, and the base-only comparison. */
+	static const double weights[] = {0, 0.25, 0.5, 0.5}, details[] = {0, 0.5, 1, 0};
+	for (int state = 0; state < 4; ++state)
+	{
+		double accumulated[OUT_WIDTH * OUT_HEIGHT][4] = {{0}};
+		const double h = weights[state], d = details[state];
+		f->parameters.flags = flags | (state == 3 ? KRU_TENT_BASE_ONLY : 0);
+		f->parameters.use_history = h > 0;
+		history_t history = {0};
+		for (int i = 0; i < OUT_WIDTH * OUT_HEIGHT; ++i)
+		{
+			set_geometry (&history, i % OUT_WIDTH, i / OUT_WIDTH, 32, 0, 0, 1);
+			history.stats[i][0] = half_of ((float)h);
+			history.color[i][3] = half_of (-1.0f);
+		}
+		upload_history (f, &history);
+		for (int phase = 0; phase < 4; ++phase)
+		{
+			set_tent_phase (f, phase);
+			frame_t frame = constant_frame (0, 0, 1.25f, 32);
+			for (int y = 0; y < HEIGHT; ++y)
+				for (int x = 0; x < WIDTH; ++x)
+				{
+					const int px = 2 * x + tent_phase[phase][0], py = 2 * y + tent_phase[phase][1];
+					frame.color[y * WIDTH + x][0] = (px + 2.0f * py) / 64.0f;
+					frame.color[y * WIDTH + x][1] = (px == 0 && py == 0) || (px == 7 && py == 6) ||
+						(px == OUT_WIDTH - 1 && py == OUT_HEIGHT - 1);
+				}
+			upload_frame (f, &frame);
+			run_frame (f, true);
+			read_history (f, &history);
+			for (int y = 0; y < OUT_HEIGHT; ++y)
+				for (int x = 0; x < OUT_WIDTH; ++x)
+				{
+					const int index = y * OUT_WIDTH + x;
+					double bx[WIDTH] = {0}, by[HEIGHT] = {0}, nx[WIDTH] = {0}, ny[HEIGHT] = {0};
+					tent_axis (x, WIDTH, tent_phase[phase][0], bx, nx);
+					tent_axis (y, HEIGHT, tent_phase[phase][1], by, ny);
+					double expected[3] = {0}, mass = 0;
+					for (int j = 0; j < HEIGHT; ++j)
+						for (int i = 0; i < WIDTH; ++i)
+						{
+							const double w = (1.0 - d) * bx[i] * by[j] + d * nx[i] * ny[j];
+							mass += w;
+							for (int c = 0; c < 3; ++c)
+								expected[c] += w * frame.color[j * WIDTH + i][c];
+						}
+					for (int c = 0; c < 3; ++c)
+					{
+						expected[c] /= h + mass;
+						accumulated[index][c] += (h + mass) * read_half (history.color[index][c]);
+					}
+					accumulated[index][3] += mass;
+					check_color (&history, index, expected, 0.001, "temporal TENT ramp, impulses and constant");
+					check_close (read_half (history.stats[index][0]), fmin (1, h + mass), 0.001, "accepted phase mass");
+				}
+		}
+		for (int y = 0; y < OUT_HEIGHT; ++y)
+			for (int x = 0; x < OUT_WIDTH; ++x)
+			{
+				const double *sum = accumulated[y * OUT_WIDTH + x];
+				check_close (sum[3], 1, 1e-9, "complete phase cycle, including clamped edges");
+				check_close (sum[2], 1.25, 0.002, "four-phase brightness");
+				if (x > 2 && x < OUT_WIDTH - 3 && y > 2 && y < OUT_HEIGHT - 3)
+					check_close (sum[0], (x + 2.0 * y) / 64.0, 0.001, "unshifted ramp after four phases");
+			}
+	}
+	f->parameters = saved;
+	puts ("PASS: TENT virtual border clamping, phase masses, base, blended and display-centered filters");
+}
+
+static void check_tent_history (fixture_t *f)
+{
+	const kru_push_t saved = f->parameters;
+	const unsigned flags = KRU_LINEAR_COLOR | KRU_LINEAR_DEPTH | KRU_TEMPORAL_TENT;
+	history_t next;
+	double contrast[2] = {0}, flicker = 0;
+	for (int hybrid = 0; hybrid < 2; ++hybrid)
+	{
+		f->parameters.flags = flags | (hybrid ? 0 : KRU_TENT_BASE_ONLY);
+		f->parameters.use_history = 0;
+		double previous = 0;
+		for (int t = 0; t < 40; ++t)
+		{
+			/* One display-pixel checkerboard, seen as alternating solid
+			 * fields within a phase. A current-frame clamp erases it. */
+			set_tent_phase (f, t % 4);
+			const float value = (t % 4) >= 2;
+			frame_t frame = constant_frame (value, value, value, 32);
+			upload_frame (f, &frame);
+			run_frame (f, true);
+			read_history (f, &next);
+			double dark = read_half (next.color[6 * OUT_WIDTH + 6][0]);
+			double light = read_half (next.color[6 * OUT_WIDTH + 7][0]);
+			if (t >= 32)
+			{
+				contrast[hybrid] += (light - dark) / 8;
+				if (hybrid) flicker = fmax (flicker, fabs (dark - previous));
+			}
+			previous = dark;
+			advance_history (f);
+		}
+	}
+	printf ("TENT checkerboard: base contrast %.4f, hybrid %.4f, worst frame change %.4f\n", contrast[0], contrast[1], flicker);
+	assert (contrast[1] > contrast[0] + 0.2 && flicker < 0.04);
+	/* A real lighting change on that same phase must resolve immediately. */
+	set_tent_phase (f, 0);
+	frame_t frame = constant_frame (2, 2, 2, 32);
+	upload_frame (f, &frame);
+	run_frame (f, true);
+	read_history (f, &next);
+	check_color (&next, 6 * OUT_WIDTH + 6, (const double[]){2, 2, 2}, 0.001, "flash rejects matching-phase history");
+	advance_history (f);
+	set_tent_phase (f, 1);
+	frame = constant_frame (0, 0, 0, 32);
+	upload_frame (f, &frame);
+	run_frame (f, true);
+	read_history (f, &next);
+	check_color (&next, 6 * OUT_WIDTH + 6, (const double[]){0, 0, 0}, 0.001, "one-frame flash ends immediately");
+	advance_history (f);
+	frame = constant_frame (0, 0, 0.5f, 32);
+	for (int i = 0; i < WIDTH * HEIGHT; ++i)
+	{
+		if (i % WIDTH < WIDTH / 2)
+		{
+			frame.depth[i] = 64;
+			frame.color[i][0] = 1;
+			frame.color[i][2] = 0;
+		}
+		else
+			frame.motion[i][0] = 65504;
+	}
+	for (int t = 0; t < 4; ++t)
+	{
+		set_tent_phase (f, t);
+		upload_frame (f, &frame);
+		run_frame (f, true);
+		read_history (f, &next);
+		for (int y = 0; y < OUT_HEIGHT; ++y)
+			for (int x = 0; x < OUT_WIDTH; ++x)
+			{
+				/* Only direct observations are unambiguous on the boundary. */
+				if (x == WIDTH - 1 && x % 2 != tent_phase[t][0]) continue;
+				const int i = y * OUT_WIDTH + x;
+				const double revealed[] = {1, 0, 0}, invalid[] = {0, 0, 0.5};
+				check_color (&next, i, x < WIDTH ? revealed : invalid, 0.001, "reveal or invalid motion resets color");
+				if (t == 0 || x >= WIDTH)
+					check_close (read_half (next.stats[i][2]), -1, 0.001, "rejected statistics");
+			}
+		advance_history (f);
+	}
+	f->parameters = saved;
+	puts ("PASS: TENT static detail, lighting change, reveal and invalid motion over a full cycle");
+}
+
+static void check_tent_coverage (fixture_t *f)
+{
+	const kru_push_t saved = f->parameters;
+	history_t old = {0}, next;
+	frame_t frame = constant_frame (0.25f, 0.5f, 0.75f, 32);
+	f->parameters.flags = KRU_LINEAR_COLOR | KRU_LINEAR_DEPTH | KRU_TEMPORAL_TENT;
+	f->parameters.use_history = 1;
+	set_tent_phase (f, 0);
+	for (int i = 0; i < WIDTH * HEIGHT; ++i)
+		frame.motion[i][0] = 0.25f; /* previous position straddles two display texels */
+	upload_frame (f, &frame);
+	const int center = 6 * OUT_WIDTH + 6;
+	for (int i = 0; i < OUT_WIDTH * OUT_HEIGHT; ++i)
+	{
+		set_geometry (&old, i % OUT_WIDTH, i / OUT_WIDTH, 32, 0, 0, 1);
+		old.stats[i][0] = half_of (0.5f);
+		old.color[i][3] = half_of (-1);
+		for (int c = 0; c < 3; ++c)
+			old.color[i][c] = half_of (frame.color[0][c]);
+	}
+	const int wrong = center + 1;
+	old.color[wrong][0] = half_of (1.0f);
+	old.stats[wrong][0] = half_of (8.0f);
+	for (int reason = 0; reason < 4; ++reason)
+	{
+		set_geometry (&old, 7, 6, reason == 0 ? 16 : reason == 1 ? 64 : 32, reason == 2 ? 2 : 0, 0, reason == 3 ? 0 : 1);
+		upload_history (f, &old);
+		run_frame (f, true);
+		read_history (f, &next);
+		check_color (&next, center, (const double[]){0.25, 0.5, 0.75}, 0.001, "only compatible history color");
+		/* Half coverage times 0.5 old confidence, plus the 0.25 wide
+		 * observation. Partial history must not activate the narrow filter. */
+		check_close (read_half (next.stats[center][0]), 0.5, 0.001, "only compatible history mass");
+	}
+
+	f->parameters.flags = KRU_LINEAR_COLOR | KRU_LINEAR_DEPTH | KRU_SPATIAL_TENT;
+	frame = constant_frame (0.25f, 0.5f, 0.75f, 32);
+	double confidence[2];
+	for (int i = 0; i < 2; ++i)
+	{
+		frame.color[3 * WIDTH + 3][3] = i ? 0.25f : 1.0f;
+		upload_frame (f, &frame);
+		run_frame (f, true);
+		read_history (f, &next);
+		confidence[i] = read_half (next.stats[center][0]);
+	}
+	check_close ((float)(confidence[0] - confidence[1]), 0.375, 0.001, "spatial coverage scales old confidence");
+	f->parameters = saved;
+	puts ("PASS: fractional TENT depth and velocity rejection, spatial mixed-coverage confidence");
+}
+
+static double pan_radiance (double x)
+{
+	return 0.5 + 0.25 * sin (x * 0.7853981633974483); /* period of eight display pixels */
+}
+
+static void check_tent_pan (fixture_t *f)
+{
+	const kru_push_t saved = f->parameters;
+	f->parameters.flags = KRU_LINEAR_COLOR | KRU_LINEAR_DEPTH | KRU_TEMPORAL_TENT;
+	f->parameters.use_history = 0;
+	const double step = 0.25;
+	f->parameters.previous_to_current[12] = (float)(-2.0 * step / OUT_WIDTH);
+	double previous[8] = {0}, worst_change = 0, error = 0;
+	for (int t = 0; t < 32; ++t)
+	{
+		const int phase = t % 4;
+		set_tent_phase (f, phase);
+		frame_t frame = constant_frame (0, 0, 0, 32);
+		for (int i = 0; i < WIDTH * HEIGHT; ++i)
+		{
+			frame.motion[i][0] = (float)(step / 2);
+			const double x = 2 * (i % WIDTH) + tent_phase[phase][0] + 0.5 + t * step;
+			for (int c = 0; c < 3; ++c)
+				frame.color[i][c] = (float)pan_radiance (x);
+		}
+		upload_frame (f, &frame);
+		run_frame (f, true);
+		history_t next;
+		read_history (f, &next);
+		for (int i = 0; i < 8; ++i)
+		{
+			const int x = 4 + i;
+			const double sample = read_half (next.color[6 * OUT_WIDTH + x][0]);
+			const double residual = sample - pan_radiance (x + 0.5 + t * step);
+			if (t >= 16)
+			{
+				error += residual * residual;
+				worst_change = fmax (worst_change, fabs (residual - previous[i]));
+			}
+			previous[i] = residual;
+		}
+		advance_history (f);
+	}
+	const double rms = sqrt (error / (16 * 8));
+	printf ("TENT quarter-pixel pan: RMS %.4f, worst residual change %.4f\n", rms, worst_change);
+	assert (rms < 0.06 && worst_change < 0.04);
+	f->parameters = saved;
+}
+
 /* Spatial KRU reference for a fresh history. Use explicit scalar bilinear corner weights
  * and a 3x3 Gaussian in output-pixel units, independent of GLSL sampler optimizations. */
 static void reference_reset (const frame_t *frame, int x, int y, const kru_push_t *parameters, double expected[3])
@@ -791,6 +906,20 @@ static void check_fractional (fixture_t *f)
 	puts ("PASS: fractional scale, edge reconstruction and partial workgroups");
 }
 
+static void set_motion_jitter (fixture_t *f, int frame)
+{
+	if (f->parameters.flags & KRU_TEMPORAL_TENT)
+		set_tent_phase (f, frame % 4);
+	else
+		for (int axis = 0; axis < 2; ++axis)
+		{
+			float digit = 1;
+			f->parameters.jitter[axis] = -0.5f;
+			for (int index = frame % 16 + 1, base = axis + 2; index; index /= base)
+				f->parameters.jitter[axis] += (digit /= (float)base) * (float)(index % base);
+		}
+}
+
 /* A wall, a wide pillar and a pole under one render pixel wide, seen by a
  * camera that turns at a speed that changes every frame while it steps aside. */
 enum { TURN_RENDER_WIDTH = 64, TURN_RENDER_HEIGHT = 40, TURN_WIDTH = 160, TURN_HEIGHT = 100, TURN_STILL = 20 };
@@ -809,16 +938,19 @@ static int turn_surface (double x, const double shift[2])
 	return front < 24.0 ? 1 : front >= 80.0 && front < 81.6 ? 2 : 0;
 }
 
-static void check_turning (const char *splat, const char *resolve)
+static void check_turning (const char *splat, const char *resolve, bool tent)
 {
 	static const double turns[] = {12, 34, 6, 28, 3, 22, 31, 9}, steps[] = {4, -3, 5, -4, 2, -5, 3, -2};
 	enum { MOVING = sizeof (turns) / sizeof (turns[0]) };
-	const double scale = (double)TURN_WIDTH / TURN_RENDER_WIDTH, near = 4;
-	fixture_t f = make_sized_fixture (TURN_RENDER_WIDTH, TURN_RENDER_HEIGHT, TURN_WIDTH, TURN_HEIGHT, splat, resolve);
-	f.parameters.flags = KRU_LINEAR_COLOR; /* reversed Z, as the engine gives it */
+	const int width = tent ? TURN_WIDTH / 2 : TURN_RENDER_WIDTH, height = tent ? TURN_HEIGHT / 2 : TURN_RENDER_HEIGHT;
+	enum { capacity = (TURN_WIDTH / 2) * (TURN_HEIGHT / 2) };
+	const size_t count_pixels = (size_t)width * height;
+	const double scale = (double)TURN_WIDTH / width, near = 4;
+	fixture_t f = make_sized_fixture (width, height, TURN_WIDTH, TURN_HEIGHT, splat, resolve);
+	f.parameters.flags = KRU_LINEAR_COLOR | (tent ? KRU_TEMPORAL_TENT : 0); /* reversed Z, as the engine gives it */
 	f.parameters.depth_params[0] = (float)near;
-	static float color[TURN_RENDER_WIDTH * TURN_RENDER_HEIGHT][4], depth[TURN_RENDER_WIDTH * TURN_RENDER_HEIGHT];
-	static float motion[TURN_RENDER_WIDTH * TURN_RENDER_HEIGHT][4];
+	static float color[capacity][4], depth[capacity];
+	static float motion[capacity][4];
 	static uint16_t out[TURN_WIDTH * TURN_HEIGHT][4];
 	double shift[2] = {1000.3, 1000.3}, worst_copy = 0, worst_gap = 0, worst_still_pole = 0, worst_moving_pole = 0;
 	for (int frame = 0; frame < TURN_STILL + MOVING; ++frame)
@@ -827,30 +959,23 @@ static void check_turning (const char *splat, const char *resolve)
 		const double moved[2] = {turn + step * 24.0 / 64.0, turn + step}; /* a step aside moves each by 1 / depth */
 		shift[0] += moved[0];
 		shift[1] += moved[1];
-		/* The sixteen jitter offsets the engine cycles through. */
-		float jitter[2] = {-0.5f, -0.5f};
-		for (int axis = 0; axis < 2; ++axis)
-		{
-			float digit = 1;
-			for (int index = frame % 16 + 1, base = axis + 2; index; index /= base)
-				jitter[axis] += (digit /= (float)base) * (float)(index % base);
-		}
-		memcpy (f.parameters.jitter, jitter, sizeof (jitter));
+		set_motion_jitter (&f, frame);
+		const float *jitter = f.parameters.jitter;
 		float *m = f.parameters.previous_to_current;
 		m[12] = (float)(-2.0 * turn / TURN_WIDTH);
 		m[8] = (float)(-2.0 * step * (24.0 / near) / TURN_WIDTH);
-		for (int y = 0; y < TURN_RENDER_HEIGHT; ++y)
-			for (int x = 0; x < TURN_RENDER_WIDTH; ++x)
+		for (int y = 0; y < height; ++y)
+			for (int x = 0; x < width; ++x)
 			{
-				const int at = y * TURN_RENDER_WIDTH + x;
+				const int at = y * width + x;
 				const int surface = turn_surface ((x + 0.5 - jitter[0]) * scale, shift);
 				memcpy (color[at], surface == 1 ? turn_pillar : surface == 2 ? turn_pole : turn_wall, sizeof (turn_wall));
 				depth[at] = (float)(near / (surface ? 24.0 : 64.0));
 				motion[at][0] = (float)(moved[surface != 0] / scale);
 			}
-		upload_image (&f.image[INPUT_COLOR], color, sizeof (color));
-		upload_image (&f.image[INPUT_DEPTH], depth, sizeof (depth));
-		upload_image (&f.image[INPUT_MOTION], motion, sizeof (motion));
+		upload_image (&f.image[INPUT_COLOR], color, count_pixels * sizeof (color[0]));
+		upload_image (&f.image[INPUT_DEPTH], depth, count_pixels * sizeof (depth[0]));
+		upload_image (&f.image[INPUT_MOTION], motion, count_pixels * sizeof (motion[0]));
 		f.parameters.use_history = frame > 0;
 		run_frame (&f, true);
 		read_image (&f.image[NEXT_COLOR], out, sizeof (out));
@@ -883,12 +1008,14 @@ static void check_turning (const char *splat, const char *resolve)
 		}
 	}
 	free_fixture (&f);
+	if (tent) printf ("Temporal TENT ");
 	printf ("Turning: pillar copied onto the wall %.4f, pole copied onto the wall %.4f, pole missing %.4f still and %.4f moving\n",
 		worst_copy, worst_gap, worst_still_pole, worst_moving_pole);
 	/* The pillar is 0.79 bluer than the wall, and the wall 0.3 redder than the pole. */
 	assert (worst_copy < 0.05);
 	assert (worst_gap < 0.1);
 	assert (worst_still_pole < 0.1);
+	if (tent) assert (worst_moving_pole < 0.1);
 	puts ("PASS: a turn at a changing speed copies neither pillar nor pole onto the wall, and a still pole stays whole");
 }
 
@@ -905,45 +1032,46 @@ static bool strafe_is_figure (double x, double y, double shift)
 	return (fx >= 40 && fx < 64 && y >= 20 && y < 90) || (fx >= 12 && fx < 40 && y >= 30 + (40 - fx) * 0.35 && y < 44 + (40 - fx) * 0.35);
 }
 
-static void check_strafe (const char *splat, const char *resolve)
+static void check_strafe (const char *splat, const char *resolve, bool tent, bool moving_figure)
 {
 	static const double steps[] = {2.3, 20.6, 4.6, 27.4, 3.4, 22.9, 9.1};
 	enum { MOVING = sizeof (steps) / sizeof (steps[0]) };
-	const double scale[2] = {(double)STRAFE_WIDTH / STRAFE_RENDER_WIDTH, (double)STRAFE_HEIGHT / STRAFE_RENDER_HEIGHT};
+	const int width = tent ? STRAFE_WIDTH / 2 : STRAFE_RENDER_WIDTH, height = tent ? STRAFE_HEIGHT / 2 : STRAFE_RENDER_HEIGHT;
+	enum { capacity = (STRAFE_WIDTH / 2) * (STRAFE_HEIGHT / 2) };
+	const size_t count_pixels = (size_t)width * height;
+	const double scale[2] = {(double)STRAFE_WIDTH / width, (double)STRAFE_HEIGHT / height};
 	const double near = 4, figure_depth = 140, wall_depth = 400;
-	fixture_t f = make_sized_fixture (STRAFE_RENDER_WIDTH, STRAFE_RENDER_HEIGHT, STRAFE_WIDTH, STRAFE_HEIGHT, splat, resolve);
-	f.parameters.flags = KRU_LINEAR_COLOR; /* reversed Z, as the engine gives it */
+	fixture_t f = make_sized_fixture (width, height, STRAFE_WIDTH, STRAFE_HEIGHT, splat, resolve);
+	f.parameters.flags = KRU_LINEAR_COLOR | (tent ? KRU_TEMPORAL_TENT : 0); /* reversed Z, as the engine gives it */
 	f.parameters.depth_params[0] = (float)near;
-	static float color[STRAFE_RENDER_WIDTH * STRAFE_RENDER_HEIGHT][4], depth[STRAFE_RENDER_WIDTH * STRAFE_RENDER_HEIGHT];
-	static float motion[STRAFE_RENDER_WIDTH * STRAFE_RENDER_HEIGHT][4];
+	static float color[capacity][4], depth[capacity];
+	static float motion[capacity][4];
 	static uint16_t out[STRAFE_WIDTH * STRAFE_HEIGHT][4];
 	double shift = 0, worst = 0, total = 0;
 	long count = 0;
 	for (int frame = 0; frame < STRAFE_STILL + MOVING + STRAFE_AFTER; ++frame)
 	{
 		const double step = frame >= STRAFE_STILL && frame < STRAFE_STILL + MOVING ? -steps[frame - STRAFE_STILL] : 0;
-		shift += step; /* the figure moves right; the wall, farther off, by less */
-		float jitter[2] = {-0.5f, -0.5f};
-		for (int axis = 0; axis < 2; ++axis)
-		{
-			float digit = 1;
-			for (int index = frame % 16 + 1, base = axis + 2; index; index /= base)
-				jitter[axis] += (digit /= (float)base) * (float)(index % base);
-		}
-		memcpy (f.parameters.jitter, jitter, sizeof (jitter));
-		f.parameters.previous_to_current[8] = (float)(-2.0 * step * (figure_depth / near) / STRAFE_WIDTH);
-		for (int y = 0; y < STRAFE_RENDER_HEIGHT; ++y)
-			for (int x = 0; x < STRAFE_RENDER_WIDTH; ++x)
+		shift += step;
+		set_motion_jitter (&f, frame);
+		const float *jitter = f.parameters.jitter;
+		/* Repeat the same screen motion using the figure's own transform.
+		 * The previous step is then a poor predictor of this frame's step. */
+		f.parameters.previous_to_current[8] = moving_figure ? 0 : (float)(-2.0 * step * (figure_depth / near) / STRAFE_WIDTH);
+		for (int y = 0; y < height; ++y)
+			for (int x = 0; x < width; ++x)
 			{
-				const int at = y * STRAFE_RENDER_WIDTH + x;
+				const int at = y * width + x;
 				const bool figure = strafe_is_figure ((x + 0.5 - jitter[0]) * scale[0], (y + 0.5 - jitter[1]) * scale[1], shift);
 				memcpy (color[at], figure ? strafe_figure : strafe_wall, sizeof (strafe_wall));
 				depth[at] = (float)(near / (figure ? figure_depth : wall_depth));
-				motion[at][0] = (float)(step * (figure ? 1.0 : figure_depth / wall_depth) / scale[0]);
+				const double parallax = moving_figure ? 0.0 : figure_depth / wall_depth;
+				motion[at][0] = (float)(step * (figure ? 1.0 : parallax) / scale[0]);
+				motion[at][2] = moving_figure ? motion[at][0] : 0;
 			}
-		upload_image (&f.image[INPUT_COLOR], color, sizeof (color));
-		upload_image (&f.image[INPUT_DEPTH], depth, sizeof (depth));
-		upload_image (&f.image[INPUT_MOTION], motion, sizeof (motion));
+		upload_image (&f.image[INPUT_COLOR], color, count_pixels * sizeof (color[0]));
+		upload_image (&f.image[INPUT_DEPTH], depth, count_pixels * sizeof (depth[0]));
+		upload_image (&f.image[INPUT_MOTION], motion, count_pixels * sizeof (motion[0]));
 		f.parameters.use_history = frame > 0;
 		run_frame (&f, true);
 		read_image (&f.image[NEXT_COLOR], out, sizeof (out));
@@ -970,6 +1098,8 @@ static void check_strafe (const char *splat, const char *resolve)
 			}
 	}
 	free_fixture (&f);
+	if (tent) printf ("Temporal TENT ");
+	if (moving_figure) printf ("accelerating object ");
 	printf ("Strafing: figure left on the wall, worst %.4f, mean %.6f\n", worst, total / count);
 	/* The figure is 0.46 brighter than the wall. Recording a followed pixel as the wall leaves 0.2 or more of it;
 	 * a fill or a history sample taken across the outline leaves 0.01 to 0.04. */
@@ -1246,13 +1376,20 @@ int main (int argc, char **argv)
 	check_camera_splat (&upscale);
 	check_disocclusion (&upscale);
 	check_jitter (&upscale);
+	check_tent_filters (&upscale);
+	check_tent_history (&upscale);
+	check_tent_coverage (&upscale);
+	check_tent_pan (&upscale);
 	free_fixture (&upscale);
 	fixture_t fractional = make_fixture (13, 9, argv[1], argv[2]);
 	check_fractional (&fractional);
 	free_fixture (&fractional);
 	check_clamped_tile (argv[1], argv[2]);
-	check_turning (argv[1], argv[2]);
-	check_strafe (argv[1], argv[2]);
+	check_turning (argv[1], argv[2], false);
+	check_turning (argv[1], argv[2], true);
+	check_strafe (argv[1], argv[2], false, false);
+	check_strafe (argv[1], argv[2], true, false);
+	check_strafe (argv[1], argv[2], true, true);
 	vkDestroySampler (dev, sampler, NULL);
 	vkDestroyCommandPool (dev, pool, NULL);
 	vkDestroyDevice (dev, NULL);

@@ -770,6 +770,35 @@ static void R_AliasModelMatrix (entity_t *e, const aliashdr_t *paliashdr, lerpda
 	MatrixMultiply (model_matrix, scale_matrix);
 }
 
+/* An MDX viewmodel can mark a fixed flash point in its bind pose. Use the same
+ * transform as the last draw, including sway, gun offsets and FOV scaling. */
+qboolean R_ViewModelMuzzle (vec3_t at, vec3_t toward)
+{
+	entity_t *view = &cl.viewent;
+	if (!view->model || view->model->needload || view->model->type != mod_alias)
+		return false;
+	const aliashdr_t *header = Mod_Extradata_CheckSkin (view->model, view->skinnum);
+	if (!header || !header->mdx)
+		return false;
+	for (int i = 0; i < header->mdx->numjoints; ++i)
+	{
+		const mdx_joint_t *joint = &header->mdx->joints[i];
+		if (strcmp (joint->name, "tag_flash"))
+			continue;
+		lerpdata_t pose = {0};
+		float matrix[16];
+		R_GetEntityLerpedTransform (view, pose.origin, pose.angles);
+		R_AliasModelMatrix (view, header, &pose, matrix);
+		const float *p = joint->position;
+		for (int j = 0; j < 3; ++j)
+			at[j] = matrix[12 + j] + matrix[j] * p[0] + matrix[4 + j] * p[1] + matrix[8 + j] * p[2];
+		VectorCopy (matrix, toward);
+		VectorNormalize (toward);
+		return true;
+	}
+	return false;
+}
+
 qboolean R_DrawEditorAlias (cb_context_t *cbx, qmodel_t *model, aliashdr_t *header,
 	const editor_map_model_t *placement, const float projection[16])
 {

@@ -22,6 +22,7 @@ with tempfile.TemporaryDirectory(prefix='quiverscript-test-') as tmp:
     assert result.returncode == 0, result.stdout
     progs = (game / 'progs.dat').read_bytes()
     assert struct.unpack_from('<ii', progs) == (6, 5927)
+    assert b'progs/v_glock.mdx\0' in progs and b'progs/v_shot.mdl\0' not in progs
     # The packaged demo is a system: an ordinary function of an entity and a
     # time, and a registration function that tells the engine about it.
     assert b'\0ripple\0' in progs and b'quiver_ecs_register\0' in progs and b'ecs_system\0' in progs

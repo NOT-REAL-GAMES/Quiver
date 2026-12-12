@@ -73,6 +73,7 @@ void RCSplit_Timings (float out[RC_SPLIT_TIMESTAMPS - 1]);
 void RCSplit_Counts (uint32_t out[6]);
 /* True when the last RCSplit_Record call recorded the passes. */
 bool RCSplit_Recorded (void);
+uint32_t RCSplit_RecordingCount (void);
 /* Whether the split pass recorded in this frame or the last two. */
 bool RCSplit_RecordedRecent (void);
 /* Frees the shared probe buffers; the device must be idle. */

@@ -339,7 +339,8 @@ bool R_SetupRenderPasses (void)
 	pending_layout.depth_format = vulkan_globals.depth_format;
 	pending_layout.swapchain_format = vulkan_globals.swap_chain_format;
 	pending_layout.samples = vulkan_globals.sample_count;
-	pending_layout.upscale = vulkan_globals.scene_hdr_active || vid.render_width != vid.width || vid.render_height != vid.height;
+	pending_layout.upscale = R_KRU_Active () || R_Post_TentView () || vulkan_globals.scene_hdr_active ||
+		vid.render_width != vid.width || vid.render_height != vid.height;
 	for (int variant = 0; variant < MAIN_RENDER_PASS_VARIANT_COUNT; ++variant)
 		R_DescribeFrame (&pending_layout.variants[variant], variant);
 

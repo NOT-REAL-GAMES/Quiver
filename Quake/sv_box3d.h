@@ -17,18 +17,10 @@ qboolean SV_Box3D_Clip (edict_t *ent, const vec3_t start, const vec3_t mins, con
  * Standing on it does not. With Stop Player off this is also how a walk that
  * is let through still shoves the body. */
 void SV_Box3D_Touch (edict_t *pusher, edict_t *thing);
-/* A door (a node with a hinge or a slider, or a brush one drives) or a loose
- * prop does not stop a walking player, unless Stop Player is Always, or it
- * is When At Limits and this walk would drive the joint past a stop. A push
- * that swings a closed door open still goes through. A fixed joint always
- * stops them: it cannot be pushed, so a locked door is a wall. A floor still
- * holds them: the caller keeps a hit whose normal faces up. Anything else,
- * the world included, stops them. `walker` is the player, `at` the contact
- * or NULL. */
-qboolean SV_Box3D_Yields (const edict_t *hit, edict_t *walker, const vec3_t at);
-/* The player walked into `thing` and was not stopped by it. `at` is the
- * contact, or NULL. A weld is not pushed. */
-void SV_Box3D_WalkInto (edict_t *player, edict_t *thing, const vec3_t at);
+/* A walking player's trace against a door or loose body. True to ignore
+ * the hit. Push a yielding body, keeping floors and fixed joints solid.
+ * A limited hinge can replace the hit with one at the end of its swing. */
+qboolean SV_Box3D_YieldToWalk (edict_t *thing, edict_t *walker, const vec3_t start, const vec3_t end, trace_t *trace);
 
 /* How hard one pellet of a shotgun pushes, in kilograms times units a second.
  * A blast of them swings a door of ordinary mass open; one nudges it. */

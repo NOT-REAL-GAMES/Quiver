@@ -269,6 +269,8 @@ SHADER_OBJS = \
 	scene_upscale_frag.o \
 	kru_motion_comp.o \
 	kru_motion_objects_comp.o \
+	kru_spatial_comp.o \
+	kru_spatial_objects_comp.o \
 	kru_splat_comp.o \
 	kru_resolve_comp.o \
 	ssao_composite_frag.o \
@@ -685,6 +687,8 @@ $(eval $(call SHADER_VARIANT,screen_effects_8bit_comp,screen_effects.comp,))
 $(eval $(call SHADER_VARIANT,screen_effects_10bit_comp,screen_effects.comp,-DUSE_10BIT=1))
 $(eval $(call SHADER_VARIANT,skinning_8_comp,skinning.comp,-DEIGHT_WEIGHT_SKINNING))
 $(eval $(call SHADER_VARIANT,kru_motion_objects_comp,kru_motion.comp,-DKRU_OBJECT_MOTION=1))
+$(eval $(call SHADER_VARIANT,kru_spatial_comp,kru_motion.comp,-DKRU_SPATIAL_TENT=1))
+$(eval $(call SHADER_VARIANT,kru_spatial_objects_comp,kru_motion.comp,-DKRU_SPATIAL_TENT=1 -DKRU_OBJECT_MOTION=1))
 $(eval $(call SHADER_VARIANT,update_lightmap_8bit_comp,update_lightmap.comp,))
 $(eval $(call SHADER_VARIANT,update_lightmap_8bit_rt_comp,update_lightmap.comp,-DRAY_QUERIES=1))
 $(eval $(call SHADER_VARIANT,update_lightmap_10bit_comp,update_lightmap.comp,-DUSE_10BIT=1))

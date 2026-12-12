@@ -47,7 +47,7 @@ typedef enum
 	TEXPREF_PREMULTIPLY     = 0x1000,   // rgb = rgb*a; a=a;
 	TEXPREF_ALPHAPIXELS     = 0x2000,   // has demonstratable alpha pixels, mostly used for md3/md5
 	TEXPREF_ALPHACUTOUT     = 0x4000,   // with ALPHAPIXELS: every pixel is fully opaque or fully transparent
-	TEXPREF_ALPHATEST       = 0x8000,   // drawn alpha-tested: each mip keeps the share of texels that pass the test
+	TEXPREF_ALPHATEST       = 0x8000,   // drawn alpha-tested, including masks with intermediate alpha
 } textureflags_t;
 // clang-format on
 
@@ -135,10 +135,8 @@ void		 TexMgr_LoadPalette (void);
 gltexture_t *TexMgr_LoadImage (
 	qmodel_t *owner, const char *name, int width, int height, enum srcformat format, byte *data, const char *source_file, src_offset_t source_offset,
 	unsigned flags);
-/* The share of an RGBA picture's count texels that pass the alpha test once
- * their alpha is multiplied by scale; and an alpha scale that makes a smaller
- * copy of a picture (a mip, a thumbnail) pass as much of itself as coverage,
- * so that thin opaque parts do not fade under the test. */
+/* Measure and match the fraction of texels passing the editor thumbnail's
+ * fixed alpha test. Scene mipmaps store fractional coverage directly. */
 float TexMgr_AlphaCoverage (const byte *data, int count, float scale);
 void  TexMgr_KeepAlphaCoverage (byte *data, int width, int height, float coverage);
 void TexMgr_ReloadImage (gltexture_t *glt, int shirt, int pants);

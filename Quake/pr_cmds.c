@@ -1202,7 +1202,7 @@ static void PF_sv_precache_model (void)
 				Con_Warning ("PF_precache_model(\"%s\"): Precache should only be done in spawn functions\n", s);
 				// let existing clients know about it
 				MSG_WriteByte (&sv.reliable_datagram, svcdp_precache);
-				MSG_WriteShort (&sv.reliable_datagram, i | 0x8000);
+				MSG_WriteShort (&sv.reliable_datagram, i);
 				MSG_WriteString (&sv.reliable_datagram, s);
 			}
 

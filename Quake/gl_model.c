@@ -4144,7 +4144,7 @@ static void Mod_LoadSkinTask (int i, load_skin_task_args_t *args)
 	size = pheader->skinwidth * pheader->skinheight;
 
 	if (mod->flags & MF_HOLEY)
-		texflags |= TEXPREF_ALPHA;
+		texflags |= TEXPREF_ALPHA | TEXPREF_ALPHATEST;
 
 	if (ReadLongUnaligned (pskintype + offsetof (daliasskintype_t, type)) == ALIAS_SKIN_SINGLE)
 	{
@@ -4182,7 +4182,8 @@ static void Mod_LoadSkinTask (int i, load_skin_task_args_t *args)
 				if (fmt == SRC_RGBA)
 				{
 					pheader->gltextures[i][0] = TexMgr_LoadImage (
-						mod, va ("%s_%i", mod->name, i), fwidth, fheight, fmt, data, va ("%s_%i", mod->name, i), 0, TEXPREF_ALPHA | TEXPREF_MIPMAP);
+						mod, va ("%s_%i", mod->name, i), fwidth, fheight, fmt, data, va ("%s_%i", mod->name, i), 0,
+						TEXPREF_ALPHA | TEXPREF_MIPMAP | (texflags & TEXPREF_ALPHATEST));
 
 #define TRY_LOAD_FULLBRIGHTS(tex_name)                                                      \
 	do                                                                                      \

@@ -252,7 +252,7 @@ int main (void)
 			{VIEW_WEAPON_HEAVY, 7, 3, 1.5f, 3},
 			{VIEW_WEAPON_SHOTGUN, 30, 9, 6, 12},
 			{VIEW_WEAPON_SUPER_SHOTGUN, 55, 14, 11, 22},
-			{VIEW_WEAPON_PISTOL, 4, 1.6f, 1.2f, 1.5f},
+			{VIEW_WEAPON_PISTOL, 10, 3.2f, 2, 1.5f},
 		};
 		for (unsigned i = 0; i < sizeof (expected) / sizeof (expected[0]); ++i)
 		{
@@ -262,7 +262,10 @@ int main (void)
 				ViewWeapon_Reset (&state);
 				ViewWeapon_Fire (&state, &params, expected[i].kind);
 				ViewWeapon_Pose (&state, &pose);
-				assert (Largest (&pose) == 0); /* a blow is a speed: nothing has moved yet */
+				if (expected[i].kind == VIEW_WEAPON_PISTOL)
+					assert (pose.gun_pitch < -6 && pose.gun_forward < -2 && pose.view_pitch == 0);
+				else
+					assert (Largest (&pose) == 0);
 				Settle (&state, &params, Standing (0), 5, 0.001f, which == 0 ? &nose : which == 1 ? &back : which == 2 ? &camera : &fov, &unused,
 					which == 0 ? GunPitch : which == 1 ? GunForward : which == 2 ? ViewPitch : Fov);
 				ViewWeapon_Pose (&state, &pose);

@@ -21,9 +21,6 @@ import subprocess
 import tempfile
 import time
 
-from PIL import Image, ImageChops, ImageStat
-
-
 SHIM = r"""
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -183,7 +180,10 @@ class Engine:
                                          "-window", "-width", str(args.width), "-height", str(args.height),
                                          "-nosound", "-nojoy", "-nomouse", "-listen", "1", "-port", str(port), "-condebug",
                                          *(["-game", args.game] if getattr(args, "game", None) else []),
-                                         *(["-validation", "2"] if args.validation else []), "+exec", "boot.cfg"],
+                                         *(["-validation", "2"] if args.validation else []),
+                                         *(["-benchmark-fixed-ticks"] if getattr(args, "fixed_ticks", False) else []),
+                                         *(["-benchmark-on-signon"] if getattr(args, "on_signon", False) else []),
+                                         "+exec", "boot.cfg"],
                                         cwd=work, env=self.env, stdout=self.log, stderr=subprocess.STDOUT,
                                         pass_fds=(self.read_fd,), stdin=subprocess.DEVNULL)
         # SDL_GetPrefPath(vkQuake) owns the log in this vkQuake revision.
@@ -324,6 +324,7 @@ class Engine:
 
 
 def delta(a, b):
+    from PIL import Image, ImageChops, ImageStat
     with Image.open(a) as first, Image.open(b) as second:
         diff = ImageChops.difference(first.convert("RGB"), second.convert("RGB"))
         channels = diff.split()

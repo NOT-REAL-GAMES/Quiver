@@ -74,6 +74,7 @@ static uint32_t rc_split_counts[6];
 static const rc_split_pipelines_t *rc_split_frame_pipelines;
 static rc_split_params_t rc_split_frame_params;
 static bool rc_split_recorded;
+static uint32_t rc_split_recordings;
 static uint32_t rc_split_recorded_frame;
 
 void RCSplit_Shutdown (void)
@@ -275,6 +276,7 @@ void RCSplit_SetPipelines (const struct rc_split_pipelines_s *pipelines)
 }
 
 bool RCSplit_Recorded (void) { return rc_split_recorded; }
+uint32_t RCSplit_RecordingCount (void) { return rc_split_recordings; }
 /* Whether the split pass recorded in this frame or the last two: the engine
  * hands indirect light back to the probe field when it stops. */
 bool RCSplit_RecordedRecent (void)
@@ -509,6 +511,7 @@ bool RCSplit_Record (VkCommandBuffer command, VkDescriptorSet direct_set, VkDesc
 	rc_split.previous_lod_cells = q->lod_cells;
 	rc_split.query_set = (rc_split.query_set + 1u) % RC_SPLIT_TIMING_RING;
 	rc_split_recorded = true;
+	++rc_split_recordings;
 	rc_split_recorded_frame = q->frame;
 	return true;
 }

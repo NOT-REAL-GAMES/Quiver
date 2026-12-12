@@ -70,14 +70,18 @@ holes. Collision follows the same holes as the renderer, `{` textures
 included: shots and bodies go through where the surface is cut away and are
 stopped where it is drawn ([cutouts](stance.md#cutouts)).
 
-Cutouts, these and `{` textures alike, keep the share of texels that pass the
-test in every mip level (coverage-preserving mipmaps), so thin wires stay
-whole far away instead of breaking into dots. Up close, where a texture is
-magnified, the four texels around each point are blended before the test
-whatever `gl_texturemode` says, so a hole's edge is a smooth line rather than
-steps the size of a texel. Parallax is not applied to cutouts: their holes
-are cut where the surface is, and a height field that falls into the holes
-would paint them onto the edges.
+Cutouts, including `{` textures, store the fraction of each mip texel covered
+by the material in its alpha channel. When wires become too small to resolve,
+the renderer distributes that coverage across neighboring pixels. This keeps
+a distant grid see-through even if the entire mip has the same alpha. The
+depth and color passes use the same pattern. Up close the renderer blends
+the four nearest alpha values before testing the edge, even with point
+filtering. Parallax stays off so the holes remain on the surface.
+
+With KRU temporal upscaling, `r_lodbias 1` (the default) lets cutouts use
+up to one finer mip level according to the render size, output size and number
+of jitter positions. Set `r_lodbias 0` to compare without automatic mip bias. The
+manual `gl_lodbias` setting still applies.
 
 Separate roughness and metalness images, as Poly Haven provides, are packed
 into the renderer's ORM map at load: green from roughness, blue from

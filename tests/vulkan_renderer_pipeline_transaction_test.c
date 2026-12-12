@@ -35,6 +35,9 @@ qboolean OpenPBR_Active (void) { return false; }
 /* God rays ask for the ray-traced scene; outside these transactions. */
 void R_GodRays_Init (void) {}
 void R_GodRays_Shutdown (void) {}
+static qboolean kru_active;
+qboolean R_KRU_Active (void) { return kru_active; }
+VkImageView R_Post_TentView (void) { return VK_NULL_HANDLE; }
 VkDescriptorSetLayout OpenPBR_SetLayout (void) { return VK_NULL_HANDLE; }
 VkDescriptorSet OpenPBR_TextureSet (const struct gltexture_s *texture) { (void)texture; return VK_NULL_HANDLE; }
 void R_RadianceReset (const char *reason) { (void)reason; ++subsystem_resets; }
@@ -182,9 +185,25 @@ static void test_cache_shutdown (void)
     pipeline_cache_path[0] = '\0';
     printf ("PASS: oversized pipeline cache discarded at shutdown, in-limit cache saved\n");
 }
+static void test_cutout_mip_scale (void)
+{
+    vid.width = 1920; vid.height = 1080;
+    vid.render_width = 320; vid.render_height = 240;
+    r_lodbias.value = 1;
+    assert (R_CutoutMipScale () == 1.0f);
+    kru_active = true;
+    assert (fabsf (R_CutoutMipScale () - 2.0f) < 1e-5f);
+    vid.render_width = 960; vid.render_height = 540;
+    assert (fabsf (R_CutoutMipScale () - sqrtf (2.0f)) < 1e-5f);
+    r_lodbias.value = 0;
+    assert (R_CutoutMipScale () == 1.0f);
+    kru_active = false;
+}
+
 int main (void)
 {
     test_cache_shutdown ();
+    test_cutout_mip_scale ();
     initialize ();
     for (int ssao = 0; ssao < 2; ++ssao)
     for (int hdr = 0; hdr < 2; ++hdr)

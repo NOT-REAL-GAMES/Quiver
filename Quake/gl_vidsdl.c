@@ -32,6 +32,7 @@ _Static_assert (DOUBLE_BUFFERED == RC_RECEIVER_LIVE_SLOTS, "receiver slot count 
 #include "r_ssao.h"
 #include "r_kru.h"
 #include "radiance_runtime.h"
+#include "radiance_split.h"
 #define NO_SDL_VULKAN_TYPEDEFS
 #include "cfgfile.h"
 #include "bgmusic.h"
@@ -118,6 +119,24 @@ static cvar_t r_height = {"r_height", "-1", CVAR_ARCHIVE};
 static cvar_t r_upscalefilter = {"r_upscalefilter", "0", CVAR_ARCHIVE};
 static qboolean kru_requested;
 static qboolean kru_sample_depth;
+/* 0 follows the platform profile. Explicit choices survive a temporary fallback. */
+cvar_t r_kru_tent = {"r_kru_tent", "0", CVAR_ARCHIVE};
+cvar_t r_kru_tent_detail = {"r_kru_tent_detail", "1", CVAR_NONE};
+cvar_t r_kru_tent_tiled = {"r_kru_tent_tiled", "1", CVAR_NONE};
+static kru_tent_mode_t kru_tent_requested, kru_tent_attempt;
+static bool kru_tent_tiled;
+
+bool VID_KRURequested (void)
+{
+	return r_upscalefilter.value >= 2;
+}
+
+kru_tent_mode_t VID_KRUTentPreference (void)
+{
+	/* Temporal is the initial auto candidate. Keep manual choices independent
+	 * of the default when a platform profile is tuned. */
+	return r_kru_tent.value == KRU_TENT_SPATIAL ? KRU_TENT_SPATIAL : KRU_TENT_TEMPORAL;
+}
 
 static int GL_SceneUpscaleFilter (void)
 {
@@ -187,7 +206,7 @@ static float            gpu_measure_history[GPU_MEASURE_HISTORY_CAPACITY];
 /* Optional graphics-stage timing. Queries live in the same fenced slots as
  * whole-frame timing. World/entity ranges can overlap GPU work and must not
  * be summed as though they partition the frame. */
-#define GPU_QUERY_STRIDE 22u
+#define GPU_QUERY_STRIDE 25u
 static bool             gpu_stage_active, gpu_stage_frame_enabled, gpu_stage_written[DOUBLE_BUFFERED];
 static double           gpu_stage_ms[2];
 static unsigned int     gpu_stage_samples;
@@ -199,9 +218,16 @@ static float            gpu_receiver_history[4][GPU_MEASURE_HISTORY_CAPACITY];
 static double           gpu_filter_pass_ms[3];
 static unsigned int     gpu_filter_pass_samples;
 static float            gpu_filter_pass_history[3][GPU_MEASURE_HISTORY_CAPACITY];
-static double           gpu_kru_ms[2];
+static double           gpu_kru_ms[5];
 static unsigned int     gpu_kru_samples;
-static float            gpu_kru_history[2][GPU_MEASURE_HISTORY_CAPACITY];
+static unsigned int     gpu_kru_display_samples;
+static float            gpu_kru_history[5][GPU_MEASURE_HISTORY_CAPACITY];
+static struct
+{
+	unsigned frames, resolved, presented, phases, resets, split;
+	bool fallback;
+} kru_stats;
+static uint32_t kru_display_serial;
 static double           gpu_post_ms[3];
 static unsigned int     gpu_post_samples;
 static float            gpu_post_history[3][GPU_MEASURE_HISTORY_CAPACITY];
@@ -2353,7 +2379,7 @@ static VkResult GL_TryCreateColorBuffer (void)
 
 	{
 		/* A picture brought down through the tent has its many samples already: it is not multisampled as well. */
-		const int fsaa = VID_TentScale () > 1 ? 0 : (int)vid_fsaa.value;
+		const int fsaa = VID_TentScale () > 1 || (VID_KRURequested () && r_tent.value > 1) ? 0 : (int)vid_fsaa.value;
 
 		VkImageFormatProperties image_format_properties = {0};
 		vkGetPhysicalDeviceImageFormatProperties (
@@ -3235,13 +3261,14 @@ static VkResult GL_TryCreateSceneResources (void)
 	err = GL_TryCreateColorBuffer ();
 	if (err != VK_SUCCESS) goto fail;
 	if (R_UseOIT ()) { err = GL_TryCreateOITBuffers (); if (err != VK_SUCCESS) goto fail; }
-	if (vulkan_globals.scene_hdr_active || vid.render_width != vid.width || vid.render_height != vid.height)
+	/* A spatial KRU input still needs a separate presentation target when
+	 * the physical raster already has exactly the display dimensions. */
+	const bool upscaling = internal_width > 0 && internal_height > 0 &&
+		(internal_width < vid.width || internal_height < vid.height);
+	if (vulkan_globals.scene_hdr_active || upscaling || vid.render_width != vid.width || vid.render_height != vid.height)
 	{ err = GL_TryCreateUIColorBuffer (); if (err != VK_SUCCESS) goto fail; }
-	kru_requested = r_upscalefilter.value >= 2;
 	kru_sample_depth = false;
-	const bool upscaling = vid.render_width <= vid.width && vid.render_height <= vid.height &&
-		(vid.render_width < vid.width || vid.render_height < vid.height);
-	if (kru_requested && upscaling && vid.render_width == internal_width && vid.render_height == internal_height)
+	if (kru_requested && upscaling)
 	{
 		VkImageFormatProperties format;
 		kru_sample_depth = vulkan_globals.kru_supported && vulkan_globals.sample_count == VK_SAMPLE_COUNT_1_BIT &&
@@ -3261,14 +3288,24 @@ static VkResult GL_TryCreateSceneResources (void)
 	err = R_TryCreateSSAO (depth_buffer); if (err != VK_SUCCESS) goto fail;
 	R_Post_Create (color_buffers_view[1], vid.render_width, vid.render_height); /* without it there is no glow, and no harm */
 	/* A picture drawn larger than it is wanted is brought down through the tent, and that is what is put on the screen. */
-	if (internal_width > 0 && internal_height > 0 && (vid.render_width > internal_width || vid.render_height > internal_height) &&
+	if (!kru_requested && internal_width > 0 && internal_height > 0 && (vid.render_width > internal_width || vid.render_height > internal_height) &&
 		!R_Post_CreateTent (color_buffers_view[0], vulkan_globals.color_buffers[0], internal_width, internal_height))
 	{
 		err = VK_ERROR_OUT_OF_DEVICE_MEMORY;
 		goto fail;
 	}
-	if (kru_sample_depth && R_KRU_Create (color_buffers_view[0], depth_buffer, depth_buffer_view, vid.render_width, vid.render_height, vid.width, vid.height))
-		Con_Printf ("KRU temporal upscale: %dx%d to %dx%d\n", vid.render_width, vid.render_height, vid.width, vid.height);
+	if (kru_sample_depth && R_KRU_Create (color_buffers_view[0], depth_buffer, depth_buffer_view, vid.render_width, vid.render_height,
+			vid.width, vid.height, kru_tent_attempt))
+		Con_Printf ("KRU temporal upscale: %dx%d to %dx%d%s\n", internal_width, internal_height, vid.width, vid.height,
+			kru_tent_attempt == KRU_TENT_SPATIAL ? " with spatial 2x TENT" :
+			kru_tent_attempt == KRU_TENT_TEMPORAL ? " with temporal 2x TENT" : "");
+	else if (kru_tent_attempt != KRU_TENT_OFF)
+	{
+		/* Tear down this whole attempt before retrying with a smaller raster.
+		 * Showing the unfiltered spatial raster would silently disable KRU. */
+		err = VK_ERROR_FEATURE_NOT_PRESENT;
+		goto fail;
+	}
 	else if (kru_requested && upscaling)
 		Con_Printf ("KRU unavailable for this video mode; using smooth upscale\n");
 	err = R_TryCreateRenderPasses (); if (err != VK_SUCCESS) goto fail;
@@ -3319,6 +3356,18 @@ static void VID_GetInternalSize (int *width, int *height)
 	}
 }
 
+static kru_tent_mode_t VID_RequestedTent (void)
+{
+	return VID_KRURequested () && r_tent.value > 1 ? VID_KRUTentPreference () : KRU_TENT_OFF;
+}
+
+static bool VID_CombinedTentSupported (int width, int height)
+{
+	return vulkan_globals.kru_supported && r_tent.value == 2.0f && width * 2 == vid.width && height * 2 == vid.height &&
+		!tent_failed && (VID_KRUTentPreference () != KRU_TENT_SPATIAL ||
+			(uint32_t)q_max (vid.width, vid.height) <= q_min (8192u, vulkan_globals.device_properties.limits.maxImageDimension2D));
+}
+
 /* How many times that size the picture is drawn each way, to be brought down to it through the tent: 1 for not at
  * all. No more than three times, and no side longer than 8192 or than the device has. */
 float VID_TentScale (void)
@@ -3326,6 +3375,8 @@ float VID_TentScale (void)
 	int width, height;
 	VID_GetInternalSize (&width, &height);
 	if (tent_failed || !(r_tent.value > 1) || width <= 0 || height <= 0) return 1;
+	if (VID_KRURequested ())
+		return VID_CombinedTentSupported (width, height) && VID_KRUTentPreference () == KRU_TENT_SPATIAL ? 2 : 1;
 	const float longest = (float)q_min (8192u, vulkan_globals.device_properties.limits.maxImageDimension2D);
 	const float most = q_min (3.0f, longest / (float)q_max (width, height));
 	const float scale = q_min (r_tent.value, most);
@@ -3337,7 +3388,10 @@ float VID_TentScale (void)
 /* How many times the size its lighting is found at the picture is drawn, each way, for the tent. */
 float VID_TentLightingScale (void)
 {
-	return r_tent_lighting.value > 0 ? 1 : VID_TentScale ();
+	if (r_tent_lighting.value > 0) return 1;
+	if (render_resources_created && kru_requested)
+		return kru_tent_attempt == KRU_TENT_SPATIAL ? 2 : 1;
+	return VID_TentScale ();
 }
 
 /* The size the picture is drawn at: the size it is wanted at, or for the tent that many times it. */
@@ -3362,7 +3416,7 @@ static VkResult GL_TryCreatePreferredSceneResources (bool hdr_requested)
 	/* For a screen sent HDR10, what is drawn over the picture is drawn on floating point too: the picture under it has light brighter than white. */
 	vulkan_globals.ui_color_format = vulkan_globals.scene_hdr_active && vulkan_globals.hdr_output ? VK_FORMAT_R16G16B16A16_SFLOAT : vulkan_globals.color_format;
 	VkResult err = GL_TryCreateSceneResources ();
-	if (err != VK_SUCCESS && vulkan_globals.scene_hdr_active)
+	if (err != VK_SUCCESS && vulkan_globals.scene_hdr_active && !(err == VK_ERROR_FEATURE_NOT_PRESENT && kru_tent_attempt))
 	{
 		Con_Printf ("Radiance HDR resources unavailable (%d); using the classic scene target\n", (int)err);
 		radiance_hdr_failed = true;
@@ -3385,20 +3439,32 @@ static void GL_CreateRenderResources (void)
 		return;
 	}
 
-	VID_GetRenderSize (&vid.render_width, &vid.render_height);
 	VID_GetInternalSize (&internal_width, &internal_height);
+	/* A retry at a new size or after an explicit restart may now fit. */
+	tent_failed = false;
+	kru_requested = VID_KRURequested ();
+	kru_tent_requested = VID_RequestedTent ();
+	kru_tent_tiled = r_kru_tent_tiled.value != 0;
+	kru_tent_attempt = kru_tent_requested && VID_CombinedTentSupported (internal_width, internal_height) ?
+		kru_tent_requested : KRU_TENT_OFF;
+	if (kru_tent_requested && !kru_tent_attempt)
+		Con_Printf ("KRU + TENT inactive: requires KRU support, 2x TENT and half the display width and height.\n");
+	VID_GetRenderSize (&vid.render_width, &vid.render_height);
 	const bool hdr_had_failed = radiance_hdr_failed;
 	VkResult   err = GL_TryCreatePreferredSceneResources (r_radiance.value > 0 && r_radiance_hdr.value > 0);
-	if (err != VK_SUCCESS && VID_TentScale () > 1)
+	if (err != VK_SUCCESS && (kru_tent_attempt || VID_TentScale () > 1))
 	{
-		/* The larger picture is what there was no room for: the picture is drawn at the screen's size, as it was before. */
-		Con_Printf ("No room for a picture %g times its size (%d); r_tent is left out\n", VID_TentScale (), (int)err);
+		Con_Printf ("TENT resources unavailable (%d), retrying without TENT\n", (int)err);
 		tent_failed = true;
+		kru_tent_attempt = KRU_TENT_OFF;
 		radiance_hdr_failed = hdr_had_failed;
 		VID_GetRenderSize (&vid.render_width, &vid.render_height);
 		err = GL_TryCreatePreferredSceneResources (r_radiance.value > 0 && r_radiance_hdr.value > 0);
 	}
 	if (err != VK_SUCCESS) Sys_Error ("Couldn't create renderer resources: %i", (int)err);
+	if (!gpu_measure_active) memset (&kru_stats, 0, sizeof (kru_stats));
+	/* Only now do we know if KRU is running, including on first creation. */
+	R_InitSamplers ();
 	Sys_Printf ("Scene target format: %s\n", vulkan_globals.scene_hdr_active ? "RGBA16F" : "classic UNORM");
 }
 
@@ -3536,7 +3602,7 @@ VkQueryPool GL_GPUPostQueries (uint32_t *first_query)
 {
 	if (!gpu_stage_frame_enabled || !timestamp_query_pool)
 		return VK_NULL_HANDLE;
-	*first_query = current_cb_index * GPU_QUERY_STRIDE + 18;
+	*first_query = current_cb_index * GPU_QUERY_STRIDE + 19;
 	return timestamp_query_pool;
 }
 
@@ -3634,7 +3700,7 @@ void GL_BeginRenderingTask (void *unused)
 		if (gpu_stage_active && gpu_stage_written[current_cb_index])
 		{
 			uint64_t post_times[4];
-			if (vkGetQueryPoolResults (vulkan_globals.device, timestamp_query_pool, current_cb_index * GPU_QUERY_STRIDE + 18, 4,
+			if (vkGetQueryPoolResults (vulkan_globals.device, timestamp_query_pool, current_cb_index * GPU_QUERY_STRIDE + 19, 4,
 				sizeof (post_times), post_times, sizeof (uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
 			{
 				const double ms_per_tick = vulkan_globals.device_properties.limits.timestampPeriod / 1000000.0;
@@ -3646,18 +3712,30 @@ void GL_BeginRenderingTask (void *unused)
 				}
 				++gpu_post_samples;
 			}
-			uint64_t kru_times[3];
-			if (vkGetQueryPoolResults (vulkan_globals.device, timestamp_query_pool, current_cb_index * GPU_QUERY_STRIDE + 15, 3,
+			uint64_t kru_times[4];
+			if (vkGetQueryPoolResults (vulkan_globals.device, timestamp_query_pool, current_cb_index * GPU_QUERY_STRIDE + 15, 4,
 				sizeof (kru_times), kru_times, sizeof (uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
 			{
-				for (unsigned i = 0; i < countof (gpu_kru_ms); ++i)
+				/* Total KRU compute followed by preparation, splat and resolve. */
+				for (unsigned i = 0; i < countof (kru_times); ++i)
 				{
-					double ms = (double)((kru_times[2] - kru_times[i]) & timestamp_mask) *
+					double ms = (double)((kru_times[i ? i : 3] - kru_times[i ? i - 1 : 0]) & timestamp_mask) *
 						vulkan_globals.device_properties.limits.timestampPeriod / 1000000.0;
 					gpu_kru_ms[i] += ms;
 					if (gpu_kru_samples < GPU_MEASURE_HISTORY_CAPACITY) gpu_kru_history[i][gpu_kru_samples] = (float)ms;
 				}
 				++gpu_kru_samples;
+				uint64_t display[2];
+				if (vkGetQueryPoolResults (vulkan_globals.device, timestamp_query_pool, current_cb_index * GPU_QUERY_STRIDE + 23, 2,
+					sizeof (display), display, sizeof (uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+				{
+					const double ms = (double)((display[1] - display[0]) & timestamp_mask) *
+						vulkan_globals.device_properties.limits.timestampPeriod / 1000000.0;
+					gpu_kru_ms[4] += ms;
+					if (gpu_kru_display_samples < GPU_MEASURE_HISTORY_CAPACITY)
+						gpu_kru_history[4][gpu_kru_display_samples] = (float)ms;
+					++gpu_kru_display_samples;
+				}
 			}
 			uint64_t stage[4];
 			if (vkGetQueryPoolResults (vulkan_globals.device, timestamp_query_pool, current_cb_index * GPU_QUERY_STRIDE + 2, 4,
@@ -3891,6 +3969,9 @@ void GL_DrawSceneUpscale (cb_context_t *cbx)
 		return;
 
 	const qboolean temporal = R_KRU_Active ();
+	const bool measure = temporal && gpu_stage_frame_enabled && timestamp_query_pool;
+	const uint32_t query = current_cb_index * GPU_QUERY_STRIDE + 23;
+	if (measure) vkCmdWriteTimestamp (cbx->cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, timestamp_query_pool, query);
 	R_BeginDebugUtilsLabel (cbx, temporal ? "KRU Display" : "Scene Upscale");
 	const VkViewport viewport = {0, 0, vid.width, vid.height, 0, 1};
 	const struct
@@ -3904,6 +3985,8 @@ void GL_DrawSceneUpscale (cb_context_t *cbx)
 	vkCmdBindDescriptorSets (cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, cbx->current_pipeline.layout.handle, 0, 1, &upscale_set, 0, NULL);
 	R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof (constants), &constants);
 	vkCmdDraw (cbx->cb, 3, 1, 0, 0);
+	if (measure) vkCmdWriteTimestamp (cbx->cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, timestamp_query_pool, query + 1);
+	if (temporal) kru_display_serial = (uint32_t)r_framecount;
 	GL_SetCanvas (cbx, CANVAS_NONE); // The next GUI draw must restore its projection constants.
 	R_EndDebugUtilsLabel (cbx);
 }
@@ -3919,7 +4002,8 @@ qboolean GL_BeginRendering (qboolean use_tasks, task_handle_t *begin_rendering_t
 	frame_oit_mode = requested_oit_mode;
 	const bool hdr_requested = r_radiance.value > 0 && r_radiance_hdr.value > 0;
 	if (!hdr_requested) radiance_hdr_failed = false;
-	if (!(r_tent.value > 1)) tent_failed = false;
+	if (!(r_tent.value > 1) || kru_tent_requested != VID_RequestedTent () || kru_requested != VID_KRURequested ())
+		tent_failed = false;
 	const bool hdr_mode_changed = vulkan_globals.scene_hdr_active != (hdr_requested && vulkan_globals.scene_hdr_supported && !radiance_hdr_failed);
 	const qboolean render_pass_setup_changed = R_SetupRenderPasses ();
 
@@ -3929,7 +4013,9 @@ qboolean GL_BeginRendering (qboolean use_tasks, task_handle_t *begin_rendering_t
 	VID_GetInternalSize (&wanted_width, &wanted_height);
 	const qboolean render_size_changed =
 		render_width != vid.render_width || render_height != vid.render_height || wanted_width != internal_width || wanted_height != internal_height;
-	const bool upscale_mode_changed = kru_requested != (r_upscalefilter.value >= 2);
+	const bool upscale_mode_changed = kru_requested != VID_KRURequested () || kru_tent_requested != VID_RequestedTent () ||
+		(kru_tent_requested == KRU_TENT_SPATIAL && kru_tent_tiled != (r_kru_tent_tiled.value != 0)) ||
+		(kru_tent_requested && (kru_tent_attempt != KRU_TENT_OFF) != VID_CombinedTentSupported (wanted_width, wanted_height));
 	if (vid.restart_next_frame || (render_resources_created &&
 		(oit_mode_changed || hdr_mode_changed || render_pass_setup_changed || render_size_changed || upscale_mode_changed)))
 	{
@@ -4263,9 +4349,14 @@ static void GL_EndRenderingTask (end_rendering_parms_t *parms)
 	VkCommandBuffer render_passes_cb = vulkan_globals.primary_cb_contexts[PCBX_RENDER_PASSES].cb;
 
 	frame_readback_t readback = {.commands = render_passes_cb};
+	const uint32_t split_before = RCSplit_RecordingCount ();
 	VkCommandBuffer	 submit_cbs[PCBX_NUM];
 	const uint32_t	 submit_count = R_RecordFrame (
 		  parms, swapchain_acquired, current_swapchain_buffer, submit_cbs, countof (submit_cbs), take_screenshot ? GL_RecordFrameReadback : NULL, &readback);
+	++kru_stats.frames;
+	if (RCSplit_RecordingCount () != split_before) ++kru_stats.split;
+	if ((kru_requested && !R_KRU_Active ()) || kru_tent_requested != R_KRU_TentMode () || tent_failed)
+		kru_stats.fallback = true;
 
 	if (frame_timing_enabled && (timestamp_query_pool != VK_NULL_HANDLE))
 	{
@@ -4345,6 +4436,8 @@ static void GL_EndRenderingTask (end_rendering_parms_t *parms)
 		SDL_LockMutex (vulkan_globals.queue_mutex);
 		err = fpQueuePresentKHR (vulkan_globals.queue, &present_info);
 		SDL_UnlockMutex (vulkan_globals.queue_mutex);
+		if ((err == VK_SUCCESS || err == VK_SUBOPTIMAL_KHR) && R_KRU_Active () && kru_display_serial == (uint32_t)r_framecount - 1u)
+			++kru_stats.presented;
 		/* A screenshot can wait for the preceding submit and mark the device
 		 * idle. Presentation queues more work and uses the wait semaphore. */
 		vulkan_globals.device_idle = false;
@@ -4774,6 +4867,34 @@ static int VID_CompareGPUFrameTimes (const void *left, const void *right)
 	return (a > b) - (a < b);
 }
 
+void GL_KRURecorded (const kru_camera_t *camera, qboolean use_history)
+{
+	++kru_stats.resolved;
+	if (!use_history) ++kru_stats.resets;
+	if (camera && R_KRU_TentMode () == KRU_TENT_TEMPORAL)
+		kru_stats.phases |= 1u << camera->phase;
+}
+
+static const char *VID_KRUName (bool kru, kru_tent_mode_t mode, bool tent)
+{
+	if (kru)
+		return mode == KRU_TENT_TEMPORAL ? "temporal" : mode == KRU_TENT_SPATIAL ? "spatial" : "plain";
+	if (tent) return "tent";
+	return internal_width == vid.width && internal_height == vid.height ? "native" : "smooth";
+}
+
+static void VID_KRUStats_f (void)
+{
+	GL_SynchronizeEndRenderingTask ();
+	const char *requested = VID_KRUName (kru_requested, kru_tent_requested, r_tent.value > 1);
+	const char *active = VID_KRUName (R_KRU_Active (), R_KRU_TentMode (), R_Post_TentView () != VK_NULL_HANDLE);
+	Con_Printf ("KRU stats: requested=%s active=%s raster=%dx%d input=%dx%d display=%dx%d "
+				"frames=%u resolved=%u presented=%u phases=%u resets=%u fallback=%d split=%u\n",
+		requested, active, vid.render_width, vid.render_height, internal_width, internal_height, vid.width, vid.height,
+		kru_stats.frames, kru_stats.resolved, kru_stats.presented, kru_stats.phases, kru_stats.resets,
+		kru_stats.fallback || strcmp (requested, active) != 0, kru_stats.split);
+}
+
 static void VID_GPUFrameTime_f (void)
 {
 	if (Cmd_Argc () != 2 || (strcmp (Cmd_Argv (1), "start") && strcmp (Cmd_Argv (1), "stop")))
@@ -4785,6 +4906,7 @@ static void VID_GPUFrameTime_f (void)
 	if (!strcmp (Cmd_Argv (1), "start"))
 	{
 		gpu_measure_active = true;
+		memset (&kru_stats, 0, sizeof (kru_stats));
 		gpu_measure_samples = 0;
 		gpu_measure_ms = 0;
 		memset (gpu_measure_written, 0, sizeof (gpu_measure_written));
@@ -4792,6 +4914,7 @@ static void VID_GPUFrameTime_f (void)
 	else
 	{
 		gpu_measure_active = false;
+		VID_KRUStats_f ();
 		if (gpu_measure_samples)
 		{
 			Con_Printf ("GPU frame time: %u samples, %.4f ms mean\n", gpu_measure_samples, gpu_measure_ms / gpu_measure_samples);
@@ -4831,6 +4954,7 @@ static void VID_GPUStageTime_f (void)
 		gpu_filter_pass_samples = 0;
 		memset (gpu_filter_pass_ms, 0, sizeof (gpu_filter_pass_ms));
 		gpu_kru_samples = 0;
+		gpu_kru_display_samples = 0;
 		memset (gpu_kru_ms, 0, sizeof (gpu_kru_ms));
 		gpu_post_samples = 0;
 		memset (gpu_post_ms, 0, sizeof (gpu_post_ms));
@@ -4853,14 +4977,16 @@ static void VID_GPUStageTime_f (void)
 			Con_Printf ("GPU %s stage: %u samples, %.4f ms mean, %.4f ms p95 (%u/%u samples)\n",
 				post_names[i], gpu_post_samples, gpu_post_ms[i] / gpu_post_samples, gpu_post_history[i][p95_index], post_count, gpu_post_samples);
 		}
-		const unsigned kru_count = q_min (gpu_kru_samples, GPU_MEASURE_HISTORY_CAPACITY);
-		static const char *kru_names[] = {"KRU", "KRU resolve"};
-		for (unsigned i = 0; kru_count && i < countof (kru_names); ++i)
+		static const char *kru_names[] = {"KRU", "KRU preparation", "KRU splat", "KRU resolve", "KRU display"};
+		for (unsigned i = 0; i < countof (kru_names); ++i)
 		{
+			const unsigned samples = i == 4 ? gpu_kru_display_samples : gpu_kru_samples;
+			const unsigned kru_count = q_min (samples, GPU_MEASURE_HISTORY_CAPACITY);
+			if (!kru_count) continue;
 			qsort (gpu_kru_history[i], kru_count, sizeof (gpu_kru_history[i][0]), VID_CompareGPUFrameTimes);
 			const unsigned p95_index = (kru_count * 95u + 99u) / 100u - 1u;
 			Con_Printf ("GPU %s stage: %u samples, %.4f ms mean, %.4f ms p95 (%u/%u samples)\n",
-				kru_names[i], gpu_kru_samples, gpu_kru_ms[i] / gpu_kru_samples, gpu_kru_history[i][p95_index], kru_count, gpu_kru_samples);
+				kru_names[i], samples, gpu_kru_ms[i] / samples, gpu_kru_history[i][p95_index], kru_count, samples);
 		}
 		static const char *names[] = {"world", "entities"};
 		for (unsigned i = 0; i < countof (names); ++i)
@@ -4920,11 +5046,15 @@ void VID_Init (void)
 	Cvar_RegisterVariable (&vid_fullscreen); // johnfitz
 	Cmd_AddCommand ("gpu_frame_time", VID_GPUFrameTime_f);
 	Cmd_AddCommand ("gpu_stage_time", VID_GPUStageTime_f);
+	Cmd_AddCommand ("kru_stats", VID_KRUStats_f);
 	Cvar_RegisterVariable (&r_width);
 	Cvar_RegisterVariable (&r_height);
 	Cvar_RegisterVariable (&r_upscalefilter);
 	Cvar_RegisterVariable (&r_tent);
 	Cvar_RegisterVariable (&r_tent_lighting);
+	Cvar_RegisterVariable (&r_kru_tent);
+	Cvar_RegisterVariable (&r_kru_tent_detail);
+	Cvar_RegisterVariable (&r_kru_tent_tiled);
 	Cvar_RegisterVariable (&r_radiance_hdr);
 	Cvar_RegisterVariable (&vid_width);		  // johnfitz
 	Cvar_RegisterVariable (&vid_height);	  // johnfitz
@@ -4991,7 +5121,7 @@ void VID_Init (void)
 	if (COM_CheckParm (EDITOR_PLAYTEST_RENDER_OPTION) && CFG_OpenConfig (EDITOR_PLAYTEST_RENDER_CONFIG) == 0)
 	{
 		const char *scene_vars[] = {"vid_maxframelatency", "vid_filter", "vid_anisotropic", "vid_hdr", "vid_hdr_white",
-			"vid_hdr_peak", "r_width", "r_height", "r_upscalefilter", "r_tent", "r_tent_lighting", "r_radiance_hdr"};
+			"vid_hdr_peak", "r_width", "r_height", "r_upscalefilter", "r_tent", "r_tent_lighting", "r_kru_tent", "r_radiance_hdr"};
 		CFG_ReadCvars (read_vars, num_readvars);
 		CFG_ReadCvars (scene_vars, countof (scene_vars));
 		CFG_CloseConfig ();
@@ -5180,8 +5310,6 @@ void VID_Restart (qboolean set_mode)
 			IN_HideCursor ();
 	}
 
-	R_InitSamplers ();
-
 	SCR_UpdateRelativeScale ();
 	VID_Menu_RebuildModeList ();
 
@@ -5343,34 +5471,49 @@ static vid_menu_mode VID_Menu_RenderMode (void)
 	return mode;
 }
 
-static vid_menu_mode VID_Menu_KRUResolution (vid_menu_mode output)
+static vid_menu_mode VID_Menu_KRUResolution (vid_menu_mode output, bool with_tent)
 {
+	/* Preserve the existing 40% preset for plain KRU. The combined
+	 * reconstruction needs exactly two display pixels per input axis. */
 	return (vid_menu_mode){
-		CLAMP (q_min (320, output.width), output.width * 2 / 5, output.width),
-		CLAMP (q_min (200, output.height), output.height * 2 / 5, output.height),
+		CLAMP (q_min (320, output.width), with_tent ? output.width / 2 : output.width * 2 / 5, output.width),
+		CLAMP (q_min (200, output.height), with_tent ? output.height / 2 : output.height * 2 / 5, output.height),
 	};
+}
+
+void VID_SelectKRUTent (qboolean enabled)
+{
+	if (enabled && vulkan_globals.kru_supported)
+	{
+		const vid_menu_mode base = VID_Menu_KRUResolution (VID_Menu_OutputMode (), true);
+		Cvar_SetValueQuick (&r_width, (float)base.width);
+		Cvar_SetValueQuick (&r_height, (float)base.height);
+	}
+	Cvar_SetValueQuick (&r_tent, enabled ? 2.0f : 0.0f);
+	/* Apply the setting that can trigger an immediate restart last. */
+	if (vid_fsaa.value != 0) Cvar_SetValueQuick (&vid_fsaa, 0.0f);
 }
 
 static void VID_Menu_ChooseNextUpscaler (int dir)
 {
 	const int filter = (GL_SceneUpscaleFilter () + 3 + dir) % 3;
 	bool use_kru = false;
-	if (filter == 2)
+	if (filter == 2 && vulkan_globals.kru_supported)
 	{
 		const vid_menu_mode output = VID_Menu_OutputMode ();
 		vid_menu_mode render = VID_Menu_RenderMode ();
-		if (render.width < 0)
+		if (render.width < 0 || r_tent.value > 1)
 		{
-			render = VID_Menu_KRUResolution (output);
+			render = VID_Menu_KRUResolution (output, r_tent.value > 1);
 			if (render.width < output.width || render.height < output.height)
 			{
 				Cvar_SetValueQuick (&r_width, (float)render.width);
 				Cvar_SetValueQuick (&r_height, (float)render.height);
 			}
 		}
-		use_kru = vulkan_globals.kru_supported && (render.width < output.width || render.height < output.height);
-		if (use_kru && r_tent.value > 1.0f)
-			Cvar_SetValueQuick (&r_tent, 0.0f);
+		use_kru = render.width < output.width || render.height < output.height;
+		if (r_tent.value > 1.0f)
+			Cvar_SetValueQuick (&r_tent, 2.0f);
 	}
 	Cvar_SetValueQuick (&r_upscalefilter, (float)filter);
 	/* Changing MSAA already restarts video resources. Apply it after the other settings. */
@@ -5451,7 +5594,7 @@ static void VID_Menu_BuildModeList (qboolean render_resolution)
 		const int			max_width = output.width;
 		const int			max_height = output.height;
 		VID_Menu_AddMode (-1, -1); // Native occupies the highest-resolution position in the cycle.
-		const vid_menu_mode kru = VID_Menu_KRUResolution (output);
+		const vid_menu_mode kru = VID_Menu_KRUResolution (output, false);
 		VID_Menu_AddMode (kru.width, kru.height);
 		if (max_width / 2 >= 320 && max_height / 2 >= 200)
 		{
@@ -5902,6 +6045,8 @@ void M_Video_Draw (cb_context_t *cbx)
 			status = "Upscaler inactive at native resolution";
 		else if (!vulkan_globals.kru_supported || (render_resources_created && kru_requested && !R_KRU_Active ()))
 			status = "KRU unavailable. Using Smooth.";
+		else if (render_resources_created && kru_requested && kru_tent_requested && R_KRU_TentMode () == KRU_TENT_OFF)
+			status = tent_failed ? "TENT unavailable. Using plain KRU." : "Plain KRU. TENT needs half size.";
 		if (status)
 			M_Print (cbx, 160 - 4 * (int)strlen (status), y + 8, status);
 	}

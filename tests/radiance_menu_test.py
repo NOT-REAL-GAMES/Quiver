@@ -14,10 +14,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 menu = (ROOT / 'Quake/menu.c').read_text()
 runtime = (ROOT / 'Quake/radiance_runtime.c').read_text()
+video = (ROOT / 'Quake/gl_vidsdl.c').read_text()
 
 
 def function(source, name):
-    match = re.search(r'(?:static\s+)?(?:void|int|bool|const char\s*\*)\s*' + re.escape(name) + r'\s*\([^;]*?\)\s*\{', source)
+    match = re.search(r'(?:static\s+)?(?:void|int|bool|vid_menu_mode|const char\s*\*)\s*' + re.escape(name) + r'\s*\([^;]*?\)\s*\{', source)
     if not match:
         raise AssertionError(f'missing function: {name}')
     depth = 1
@@ -55,10 +56,15 @@ typedef struct {const char *name, *string; int flags; float value;} cvar_t;
 ''' + radiance_decl.group() + r'''
 static cvar_t vid_palettize, vid_filter, scr_guifilter, host_maxfps, vid_fsaamode, vid_anisotropic;
 static cvar_t r_waterwarp, r_oit, r_enhancedmodels, r_lerpmodels, r_lerpmove, r_lerpturn;
-static cvar_t r_softparticles, r_rtshadows, r_ssao, r_tent;
+static cvar_t r_softparticles, r_rtshadows, r_ssao, r_tent, r_kru_tent;
+static cvar_t r_width, r_height, r_upscalefilter, vid_fsaa;
+typedef struct { int width, height; } vid_menu_mode;
+static vid_menu_mode output_mode;
+static vid_menu_mode VID_Menu_OutputMode(void) {return output_mode;}
+#define q_min(a,b) ((a)<(b)?(a):(b))
 #define countof(x) (sizeof (x) / sizeof ((x)[0]))
 static struct {float value;} vid_gamma, vid_contrast, scr_fov;
-static struct {bool ray_query, screen_effects_sops, ssao_broken; struct {bool sampleRateShading;} device_features;} vulkan_globals;
+static struct {bool ray_query, screen_effects_sops, ssao_broken, kru_supported; struct {bool sampleRateShading;} device_features;} vulkan_globals;
 static struct {bool active;} radiance_stats;
 static int graphics_options_cursor, m_mouse_x, slider_grab;
 static cvar_t *last_changed;
@@ -71,7 +77,10 @@ static void M_GraphicsOptions_ChooseNextAASamples(int dir) {(void)dir;}
 static void M_GraphicsOptions_ChooseNextParticles(int dir) {(void)dir;}
 static float M_GetSliderPos(float a,float b,float c,int d,int e,float f,int g,float h,float i)
 {(void)a;(void)b;(void)d;(void)e;(void)f;(void)g;(void)h;(void)i;return c;}
-''' + enum_source + '\n' + function(menu, 'M_GraphicsOptions_NumItems') + '\n' + function(menu, 'M_GraphicsOptions_ChooseNextTentScale') + '\n' + function(menu, 'M_GraphicsOptions_ChooseNextAAMode') + '\n' + function(menu, 'M_GraphicsOptions_AdjustSliders') + '\n' + function(runtime, 'R_RadianceActive') + '\n' + function(runtime, 'R_RadianceMenuStatus') + r'''
+''' + '\n'.join(function(video, name) for name in (
+    'VID_KRURequested', 'GL_SceneUpscaleFilter', 'VID_Menu_RenderMode',
+    'VID_Menu_KRUResolution', 'VID_SelectKRUTent', 'VID_Menu_ChooseNextUpscaler',
+)) + '\n' + enum_source + '\n' + function(menu, 'M_GraphicsOptions_NumItems') + '\n' + function(menu, 'M_GraphicsOptions_ChooseNextTentScale') + '\n' + function(menu, 'M_GraphicsOptions_ChooseNextAAMode') + '\n' + function(menu, 'M_GraphicsOptions_AdjustSliders') + '\n' + function(runtime, 'R_RadianceActive') + '\n' + function(runtime, 'R_RadianceMenuStatus') + r'''
 int main(void)
 {
     assert(r_radiance.flags & CVAR_ARCHIVE);
@@ -123,7 +132,33 @@ int main(void)
         M_GraphicsOptions_AdjustSliders(-1,0); assert(r_tent.value==2);
         M_GraphicsOptions_AdjustSliders(-1,0); assert(r_tent.value==0 && vid_fsaamode.value==can);
     }
-    puts("PASS: radiance menu toggle, archived default, status and optional-row indexing; the tent on the rows for smoothing edges");
+    /* KRU first keeps plain KRU's preset until AA is selected. */
+    vulkan_globals.kru_supported=true;
+    output_mode=(vid_menu_mode){1280,800};
+    vid_fsaa.value=4;
+    VID_Menu_ChooseNextUpscaler(-1);
+    assert(VID_KRURequested() && r_width.value==512 && r_height.value==320);
+    assert(r_tent.value==0 && vid_fsaa.value==0 && last_changed==&vid_fsaa);
+    graphics_options_cursor=GRAPHICS_OPT_ANTIALIASING_MODE;
+    M_GraphicsOptions_AdjustSliders(1,0); assert(r_kru_tent.value==1 && r_tent.value==2);
+    assert(r_width.value==640 && r_height.value==400);
+    M_GraphicsOptions_AdjustSliders(1,0); assert(r_kru_tent.value==2 && r_tent.value==2);
+    graphics_options_cursor=GRAPHICS_OPT_ANTIALIASING_SAMPLES;
+    M_GraphicsOptions_AdjustSliders(-1,0); assert(r_tent.value==0 && r_kru_tent.value==2);
+    assert(r_width.value==640 && r_height.value==400);
+    M_GraphicsOptions_AdjustSliders(1,0); assert(r_tent.value==2 && r_kru_tent.value==2);
+    graphics_options_cursor=GRAPHICS_OPT_ANTIALIASING_MODE;
+    M_GraphicsOptions_AdjustSliders(1,0); assert(r_kru_tent.value==0 && r_tent.value==2);
+    M_GraphicsOptions_AdjustSliders(-1,0); assert(r_kru_tent.value==2 && r_tent.value==2);
+    /* TENT first converts a standalone scale on entering KRU. */
+    VID_Menu_ChooseNextUpscaler(-1);
+    assert(!VID_KRURequested() && r_tent.value==2);
+    output_mode=(vid_menu_mode){1920,1080};
+    r_tent.value=1.5f;
+    VID_Menu_ChooseNextUpscaler(1);
+    assert(VID_KRURequested() && r_tent.value==2 && r_kru_tent.value==2);
+    assert(r_width.value==960 && r_height.value==540);
+    puts("PASS: radiance menu, standalone TENT, both KRU selection orders and persisted method");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='quiver-radiance-menu-') as tmp:

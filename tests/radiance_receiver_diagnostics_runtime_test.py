@@ -14,8 +14,12 @@ prefix = r'''
 #include <stdio.h>
 #include <string.h>
 typedef struct { float value; } cvar_t;
+typedef bool qboolean;
 #include "radiance_runtime.h"
 #include "radiance_receiver_scale.h"
+static cvar_t r_radiance_stats_report;
+static double realtime, radiance_report_next;
+static void R_RadianceStats_f(void) {}
 typedef struct { uint32_t value; } atomic_uint32_t;
 static void Atomic_StoreUInt32(atomic_uint32_t *dst,uint32_t value) { dst->value=value; }
 static uint32_t Atomic_IncrementUInt32(atomic_uint32_t *dst) { return ++dst->value; }

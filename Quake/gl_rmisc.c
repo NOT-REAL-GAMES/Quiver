@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "r_ssao.h"
 #include "r_godrays.h"
+#include "r_kru.h"
 #include "gl_heap.h"
 #include "meshlet_hiz.h"
 #include "radiance_runtime.h"
@@ -83,6 +84,7 @@ extern cvar_t r_indirect;
 extern cvar_t r_meshlets, r_meshlet_occlusion, r_meshlet_occlusion_stats, r_meshlet_task;
 extern cvar_t r_tasks;
 extern cvar_t r_parallelmark;
+extern cvar_t vid_filter, vid_anisotropic;
 
 /* Settings that the quality presets below move, from the modules that own them. */
 extern cvar_t vid_fsaa, vid_fsaamode;
@@ -2757,6 +2759,18 @@ void R_CreatePipelineLayouts ()
 #endif
 }
 
+/* Limit KRU's samples per scene pixel to the output area and jitter cycle.
+ * Full reconstruction would scale resolution by sqrt(samples). Thin wires
+ * frequently reject history at depth edges, so use half that bias in mip
+ * space (at most one level for 16 positions). */
+static float R_CutoutMipScale (void)
+{
+	if (!r_lodbias.value || !R_KRU_Active ())
+		return 1.0f;
+	const float area = ((float)vid.width / vid.render_width) * ((float)vid.height / vid.render_height);
+	return powf (CLAMP (1.0f, area, (float)R_KRU_JITTER_PHASES), 0.25f);
+}
+
 /*
 ===============
 R_InitSamplers
@@ -2848,6 +2862,8 @@ void R_InitSamplers ()
 		vkDestroySampler (vulkan_globals.device, vulkan_globals.point_aniso_sampler_lod_bias, NULL);
 		vkDestroySampler (vulkan_globals.device, vulkan_globals.linear_sampler_lod_bias, NULL);
 		vkDestroySampler (vulkan_globals.device, vulkan_globals.linear_aniso_sampler_lod_bias, NULL);
+		vkDestroySampler (vulkan_globals.device, vulkan_globals.cutout_sampler, NULL);
+		vulkan_globals.cutout_sampler = VK_NULL_HANDLE;
 	}
 
 	{
@@ -2926,6 +2942,19 @@ void R_InitSamplers ()
 			Sys_Error ("vkCreateSampler failed with code %i", (int)err);
 
 		GL_SetObjectName ((uint64_t)vulkan_globals.linear_aniso_sampler_lod_bias, VK_OBJECT_TYPE_SAMPLER, "linear_aniso_lod_bias");
+
+		vulkan_globals.cutout_mip_scale = R_CutoutMipScale ();
+		if (vulkan_globals.cutout_mip_scale > 1.0f)
+		{
+			const float limit = vulkan_globals.device_properties.limits.maxSamplerLodBias;
+			sampler_create_info.mipLodBias = CLAMP (-limit, lod_bias - log2f (vulkan_globals.cutout_mip_scale), limit);
+			sampler_create_info.magFilter = sampler_create_info.minFilter = vid_filter.value == 1 ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+			sampler_create_info.anisotropyEnable = vid_anisotropic.value ? VK_TRUE : VK_FALSE;
+			err = vkCreateSampler (vulkan_globals.device, &sampler_create_info, NULL, &vulkan_globals.cutout_sampler);
+			if (err != VK_SUCCESS)
+				Sys_Error ("vkCreateSampler failed with code %i", (int)err);
+			GL_SetObjectName ((uint64_t)vulkan_globals.cutout_sampler, VK_OBJECT_TYPE_SAMPLER, "cutout");
+		}
 	}
 
 	if (vulkan_globals.gui_sampler_descriptor_sets[0] == VK_NULL_HANDLE)
@@ -5492,7 +5521,7 @@ static bool R_CreatePostprocessPipelines ()
 		}
 	}
 
-	if (vulkan_globals.scene_hdr_active || vid.render_width != vid.width || vid.render_height != vid.height)
+	if (R_KRU_Active () || R_Post_TentView () || vulkan_globals.scene_hdr_active || vid.render_width != vid.width || vid.render_height != vid.height)
 	{
 		pipeline_create_infos_t upscale;
 		R_CopyPipelineCreateInfos (&upscale, &base);

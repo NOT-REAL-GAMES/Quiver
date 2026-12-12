@@ -77,7 +77,7 @@ static const vs_kick_t vs_kicks[] = {
 	[VIEW_WEAPON_HEAVY] = {7.0f, 3.0f, 0.5f, 2.0f, 1.5f, 1.5f, 0.5f, 3.0f},
 	[VIEW_WEAPON_SHOTGUN] = {30.0f, 9.0f, 2.0f, 9.0f, 6.0f, 6.0f, 2.5f, 12.0f},
 	[VIEW_WEAPON_SUPER_SHOTGUN] = {55.0f, 14.0f, 3.5f, 14.0f, 10.0f, 11.0f, 4.0f, 22.0f},
-	[VIEW_WEAPON_PISTOL] = {4.0f, 1.6f, 0.2f, 1.0f, 0.6f, 1.2f, 0.35f, 1.5f},
+	[VIEW_WEAPON_PISTOL] = {10.0f, 3.2f, 0.5f, 2.25f, 0.6f, 2.0f, 0.5f, 1.5f},
 };
 
 static float VS_Clamp (float value, float low, float high)
@@ -144,6 +144,17 @@ static float VS_Side (unsigned shot, unsigned salt)
 	return (h & 0x10000u) ? size : -size;
 }
 
+// Start a sharp kick partway through its rise. Advance only this impulse,
+// leaving the existing sway and any previous shot on their own clock.
+static void VS_GunKick (view_spring_t *spring, float peak, float frequency, float damping, float lead)
+{
+	view_spring_t impulse = {0};
+	ViewSpring_Kick (&impulse, peak, frequency, damping);
+	ViewSpring_Step (&impulse, 0, frequency, damping, lead);
+	spring->value += impulse.value;
+	spring->velocity += impulse.velocity;
+}
+
 void ViewWeapon_Fire (view_weapon_state_t *state, const view_weapon_params_t *params, view_weapon_kind_t kind)
 {
 	if (!state || !params || (unsigned)kind >= sizeof (vs_kicks) / sizeof (vs_kicks[0])) return;
@@ -151,11 +162,12 @@ void ViewWeapon_Fire (view_weapon_state_t *state, const view_weapon_params_t *pa
 	const float		 recoil = isfinite (params->recoil) ? VS_Clamp (params->recoil, 0.0f, 4.0f) : 0.0f;
 	const float		 fov = isfinite (params->fov_kick) ? VS_Clamp (params->fov_kick, -4.0f, 4.0f) : 0.0f;
 	const unsigned	 shot = state->shots++;
+	const float		 lead = kind == VIEW_WEAPON_PISTOL ? 0.025f : 0.0f;
 	// positive pitch looks down: a nose that kicks up goes negative
-	ViewSpring_Kick (&state->pitch, -kick->gun_pitch * recoil, VS_GUN_ANGLE_HZ, VS_GUN_ANGLE_DAMP);
+	VS_GunKick (&state->pitch, -kick->gun_pitch * recoil, VS_GUN_ANGLE_HZ, VS_GUN_ANGLE_DAMP, lead);
 	ViewSpring_Kick (&state->roll, kick->gun_roll * recoil * VS_Side (shot, 1), VS_GUN_ANGLE_HZ, VS_GUN_ANGLE_DAMP);
 	ViewSpring_Kick (&state->yaw, kick->gun_yaw * recoil * VS_Side (shot, 2), VS_GUN_ANGLE_HZ, VS_GUN_ANGLE_DAMP);
-	ViewSpring_Kick (&state->forward, -kick->gun_back * recoil, VS_GUN_MOVE_HZ, VS_GUN_MOVE_DAMP);
+	VS_GunKick (&state->forward, -kick->gun_back * recoil, VS_GUN_MOVE_HZ, VS_GUN_MOVE_DAMP, lead);
 	ViewSpring_Kick (&state->up, kick->gun_up * recoil, VS_GUN_MOVE_HZ, VS_GUN_MOVE_DAMP);
 	ViewSpring_Kick (&state->view_pitch, -kick->view_pitch * recoil, VS_VIEW_HZ, VS_VIEW_DAMP);
 	ViewSpring_Kick (&state->view_roll, kick->view_roll * recoil * VS_Side (shot, 3), VS_VIEW_HZ, VS_VIEW_DAMP);

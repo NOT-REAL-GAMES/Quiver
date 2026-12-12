@@ -24,9 +24,8 @@ void(entity bomb, entity attacker, float rad, entity ignore) T_RadiusDamage;
 void(vector org, vector vel, float damage) SpawnBlood;
 void() SuperDamageSound;
 
-float(string extension) checkextension = #99;
-string(string filename) whichpack = #503;
-nosave string glock_view_model;
+// First-person pose of HLD's glock.mdx, included in the engine pack.
+string GLOCK_VIEW_MODEL = "progs/v_glock.mdx";
 
 // called by worldspawn
 void() W_Precache =
@@ -43,15 +42,6 @@ void() W_Precache =
 	precache_sound ("weapons/grenade.wav");	// grenade launcher
 	precache_sound ("weapons/bounce.wav");		// grenade bounce
 	precache_sound ("weapons/shotgn2.wav");	// super shotgun
-
-	// The HLD game data supplies the Glock. Standalone scripted maps can run without it.
-	glock_view_model = "progs/v_shot.mdl";
-	if (!cvar ("pr_checkextension"))
-		return;
-	if (!checkextension ("DP_QC_WHICHPACK"))
-		return;
-	if (whichpack ("progs/glock.mdx"))
-		glock_view_model = precache_model ("progs/glock.mdx");
 };
 
 float() crandom =
@@ -915,7 +905,6 @@ void() Glock_Fill =
 		Glock_AddSpare (GLOCK_SIZE);
 	self.items = self.items - (self.items & (IT_SUPER_SHOTGUN | IT_NAILGUN | IT_SUPER_NAILGUN | IT_GRENADE_LAUNCHER | IT_ROCKET_LAUNCHER | IT_LIGHTNING));
 	self.items = self.items | IT_SHOTGUN | IT_AXE;
-	self.weapon = IT_SHOTGUN;
 	Glock_Arm ();
 	Glock_Tell ();
 };
@@ -1033,7 +1022,8 @@ void() W_SetCurrentAmmo =
 	else if (self.weapon == IT_SHOTGUN)
 	{
 		self.currentammo = self.ammo_shells;
-		self.weaponmodel = glock_view_model;
+		// Older saves restore their own precache, which may lack the MDX.
+		self.weaponmodel = precache_model (GLOCK_VIEW_MODEL);
 		self.weaponframe = 0;
 		self.items = self.items | IT_SHELLS;
 	}
@@ -1291,6 +1281,10 @@ Called every frame so impulse events can be handled as well as possible
 void() W_WeaponFrame =
 {
 	local float pressed;
+
+	// Restoring a saved player skips PutClientInServer.
+	if (self.weapon == IT_SHOTGUN && self.weaponmodel != "" && self.weaponmodel != GLOCK_VIEW_MODEL)
+		W_SetCurrentAmmo ();
 
 	/* One pull, one shot. Held fire does not keep cycling the Glock. */
 	pressed = self.button0 && !self.glock_held;

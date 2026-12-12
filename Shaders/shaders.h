@@ -200,6 +200,8 @@ DECLARE_SHADER_SPV (postprocess_frag);
 DECLARE_SHADER_SPV (scene_upscale_frag);
 DECLARE_SHADER_SPV (kru_motion_comp);
 DECLARE_SHADER_SPV (kru_motion_objects_comp);
+DECLARE_SHADER_SPV (kru_spatial_comp);
+DECLARE_SHADER_SPV (kru_spatial_objects_comp);
 DECLARE_SHADER_SPV (kru_splat_comp);
 DECLARE_SHADER_SPV (kru_resolve_comp);
 DECLARE_SHADER_SPV (ssao_composite_frag);

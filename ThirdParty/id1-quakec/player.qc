@@ -157,13 +157,37 @@ void()	player_run =[	$rockrun1,	player_run	]
 };
 
 
-void()	player_shot1 =	[$shotatt1, player_shot2	] {self.weaponframe=1;
-self.effects = self.effects | EF_MUZZLEFLASH;};
-void()	player_shot2 =	[$shotatt2, player_shot3	] {self.weaponframe=2;};
-void()	player_shot3 =	[$shotatt3, player_shot4	] {self.weaponframe=3;};
-void()	player_shot4 =	[$shotatt4, player_shot5	] {self.weaponframe=4;};
-void()	player_shot5 =	[$shotatt5, player_shot6	] {self.weaponframe=5;};
-void()	player_shot6 =	[$shotatt6, player_run	] {self.weaponframe=6;};
+// The hammer starts forward after 40 ms. Split the first 100 ms player
+// frame so the third-person animation still runs at its usual rate.
+void() player_glock_return = [$shotatt1, player_shot2]
+{
+	self.weaponframe = 0;
+	self.nextthink = time + 0.06;
+};
+
+void(float pose) player_shotframe =
+{
+	if (self.weapon == IT_SHOTGUN)
+		self.weaponframe = 0;
+	else
+		self.weaponframe = pose;
+};
+
+void()	player_shot1 =	[$shotatt1, player_shot2	]
+{
+	self.weaponframe = 1;
+	if (self.weapon == IT_SHOTGUN)
+	{
+		self.think = player_glock_return;
+		self.nextthink = time + 0.04;
+	}
+	self.effects = self.effects | EF_MUZZLEFLASH;
+};
+void()	player_shot2 =	[$shotatt2, player_shot3	] {player_shotframe (2);};
+void()	player_shot3 =	[$shotatt3, player_shot4	] {player_shotframe (3);};
+void()	player_shot4 =	[$shotatt4, player_shot5	] {player_shotframe (4);};
+void()	player_shot5 =	[$shotatt5, player_shot6	] {player_shotframe (5);};
+void()	player_shot6 =	[$shotatt6, player_run	] {player_shotframe (6);};
 
 void()	player_axe1 =	[$axatt1, player_axe2	] {self.weaponframe=1;};
 void()	player_axe2 =	[$axatt2, player_axe3	] {self.weaponframe=2;};
@@ -354,7 +378,7 @@ void()	player_axpain6 =	[	$axpain6,	player_run	] {};
 
 void() player_pain =
 {
-	if (self.weaponframe)
+	if (self.weaponframe || (self.frame >= $shotatt1 && self.frame <= $shotatt6))
 		return;
 
 	if (self.invisible_finished > time)

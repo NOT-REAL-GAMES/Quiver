@@ -236,6 +236,8 @@ run_generate_embedded_pak = custom_target('run-embed_vkquake_pak',
 # shader sources compiled multiple times with different preprocessor defines
 shader_variants = [
     ['Shaders/kru_motion.comp', 'kru_motion_objects.comp', ['-DKRU_OBJECT_MOTION=1']],
+    ['Shaders/kru_motion.comp', 'kru_spatial.comp', ['-DKRU_SPATIAL_TENT=1']],
+    ['Shaders/kru_motion.comp', 'kru_spatial_objects.comp', ['-DKRU_SPATIAL_TENT=1', '-DKRU_OBJECT_MOTION=1']],
     ['Shaders/basic.frag', 'basic.frag', []],
     ['Shaders/basic.frag', 'basic_oit.frag', ['-DWBOIT=1']],
     ['Shaders/basic.frag', 'basic_mboit_moment.frag', ['-DMBOIT=1']],
@@ -449,6 +451,10 @@ foreach job : shader_jobs
         kru_motion_spv = spv
     elif name == 'kru_motion_objects.comp'
         kru_motion_objects_spv = spv
+    elif name == 'kru_spatial.comp'
+        kru_spatial_spv = spv
+    elif name == 'kru_spatial_objects.comp'
+        kru_spatial_objects_spv = spv
     endif
     shaders_c += custom_target(name.underscorify() + '_c',
         input : spv,
@@ -1641,6 +1647,7 @@ test('Radiance screen effects constants', python, args : files('tests/radiance_s
 test('Radiance lazy backend lifecycle', python, args : files('tests/radiance_backend_lifecycle_test.py'))
 test('Radiance player entity identity', python, args : files('tests/radiance_player_entity_test.py'))
 test('Radiance benchmark interpretation', python, args : files('tests/bench_radiance_test.py'))
+test('KRU benchmark interpretation', python, args : files('tests/bench_kru_test.py'))
 test('Radiance soft shadow benchmark guards', python, args : files('tests/bench_radiance_soft_shadows_test.py'))
 test('GPU frame time reporting', python, args : files('tests/gpu_frame_time_test.py'))
 radiance_scene_test = executable('radiance_scene_test', ['tests/radiance_scene_test.c', 'Quake/radiance_scene.c'],
@@ -1781,6 +1788,10 @@ kru_gpu_test = executable('kru_gpu_test', 'tests/kru_gpu_test.c',
     dependencies : [vulkan_dep, cc.find_library('m', required : false)], override_options : ['b_ndebug=false'])
 test('KRU temporal upscaler GPU', kru_gpu_test,
     args : [kru_splat_spv, kru_resolve_spv, kru_motion_spv, kru_motion_objects_spv, '--gated'], timeout : 240)
+kru_spatial_gpu_test = executable('kru_spatial_gpu_test', 'tests/kru_spatial_gpu_test.c',
+    dependencies : [vulkan_dep, cc.find_library('m', required : false)], override_options : ['b_ndebug=false'])
+test('KRU spatial tent preparation GPU', kru_spatial_gpu_test,
+    args : [kru_spatial_spv, kru_spatial_objects_spv, '--gated'], timeout : 240)
 post_dof_test_spv = custom_target('post_dof_test_spv',
     input : 'Shaders/post_dof.comp', output : 'post_dof_test.spv',
     command : [glslang, '-V', '--target-env', 'vulkan1.1', '-I' + meson.current_source_dir() / 'Shaders', '-o', '@OUTPUT@', '@INPUT@'],
@@ -1983,7 +1994,7 @@ character_test = executable('character_test', ['tests/character_test.c', 'Quake/
 test('Characters read, written and built from parts', character_test)
 mdx_test = executable('mdx_test', ['tests/mdx_test.c', 'Quake/mdx.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
-test('MDX models read, checked and morphed', mdx_test)
+test('MDX models read, checked and morphed', mdx_test, args : files('Misc/vq_pak/progs/v_glock.mdx'))
 lipsync_test = executable('lipsync_test', ['tests/lipsync_test.c', 'Quake/lipsync.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('Lip sync sidecars read, checked and sampled', lipsync_test)

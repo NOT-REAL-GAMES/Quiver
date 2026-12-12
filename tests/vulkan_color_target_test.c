@@ -51,11 +51,12 @@ qboolean R_Post_CreateTent (VkImageView picture, VkImage picture_image, int widt
 VkImageView R_Post_TentView (void) { return VK_NULL_HANDLE; }
 qboolean R_Post_BloomTexture (VkImageView *view, VkSampler *sampler) { return false; }
 qboolean R_Post_DofTexture (VkImageView *view, VkSampler *sampler) { return false; }
-/* This fixture exercises scene targets with temporal upscaling disabled. */
-qboolean R_KRU_Create (VkImageView scene, VkImage depth, VkImageView depth_view, int render_width, int render_height, int width, int height)
+static bool accept_kru;
+qboolean R_KRU_Create (VkImageView scene, VkImage depth, VkImageView depth_view, int render_width, int render_height, int width, int height, kru_tent_mode_t mode)
 {
-	(void)scene; (void)depth; (void)depth_view; (void)render_width; (void)render_height; (void)width; (void)height;
-	return false;
+	assert (scene && depth && depth_view && mode == kru_tent_attempt);
+	assert (render_width == vid.render_width && render_height == vid.render_height && width == vid.width && height == vid.height);
+	return accept_kru;
 }
 void R_KRU_Destroy (void) {}
 VkResult R_TryCreateRenderPasses (void)
@@ -309,6 +310,36 @@ int main(void)
 		assert (GL_TryCreatePreferredSceneResources (false) == VK_SUCCESS && !radiance_hdr_failed);
 		destroy_scene ();
 	}
-	puts ("PASS: color, depth and OIT attachments recover from every image, memory, bind and view failure");
+	/* Both choices must allocate a UI target and sampleable depth, even
+	 * when the spatial raster matches the display in SDR. */
+	vid.width = 1920; vid.height = 1080;
+	vulkan_globals.kru_supported = true;
+	vulkan_globals.device_properties.limits.maxImageDimension2D = 8192;
+	kru_requested = true; r_upscalefilter.value = 2;
+	r_width.value = 960; r_height.value = 540; r_tent.value = 2;
+	VID_GetInternalSize (&internal_width, &internal_height);
+	for (int method = KRU_TENT_SPATIAL; method <= KRU_TENT_TEMPORAL; ++method)
+	{
+		r_kru_tent.value = method;
+		kru_tent_attempt = VID_RequestedTent ();
+		VID_GetRenderSize (&vid.render_width, &vid.render_height);
+		assert (vid.render_width == (method == KRU_TENT_SPATIAL ? 1920 : 960));
+		assert (vid.render_height == (method == KRU_TENT_SPATIAL ? 1080 : 540));
+		assert (VID_TentLightingScale () == (method == KRU_TENT_SPATIAL ? 2 : 1));
+		step = serial = fail_at = finalizations = 0;
+		accept_kru = false;
+		assert (GL_TryCreatePreferredSceneResources (false) == VK_ERROR_FEATURE_NOT_PRESENT);
+		clean_scene ();
+		step = serial = 0;
+		accept_kru = true;
+		assert (GL_TryCreatePreferredSceneResources (false) == VK_SUCCESS && ui_color_buffer && kru_sample_depth);
+		assert (vulkan_globals.sample_count == VK_SAMPLE_COUNT_1_BIT);
+		destroy_scene ();
+	}
+	assert (!VID_CombinedTentSupported (959, 540));
+	assert (!VID_CombinedTentSupported (960, 539));
+	r_tent.value = 1.5f;
+	assert (!VID_CombinedTentSupported (960, 540) && VID_TentScale () == 1);
+	puts ("PASS: attachment rollback, spatial and temporal KRU resources and sizing");
 	return 0;
 }

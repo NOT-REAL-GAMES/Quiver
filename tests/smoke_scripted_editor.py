@@ -78,6 +78,7 @@ def main():
     parser.add_argument('--basedir', type=Path, required=True)
     parser.add_argument('--timeout', type=float, default=60)
     parser.add_argument('--validation', action='store_true')
+    parser.add_argument('--kru-tent', action='store_true', help='launch spatial and temporal KRU children on a supported GPU')
     parser.add_argument('--stress-map', action='store_true', help='open the 32768-entity map and verify its scripted workload')
     args = parser.parse_args()
     args.binary = args.binary.resolve()
@@ -100,9 +101,11 @@ def main():
         (work / 'id1' / pak.name.lower()).symlink_to(pak)
     root = Path(__file__).resolve().parents[1]
     shutil.copy2(root / 'Misc/scripts/ecs_ripple.qs', work / args.game / 'scripts/ripple.qs')
-    # The game precaches a mod-only model. Use the bundled marker in this test mod.
+    # Require a mod-only asset while leaving the real viewmodel to the engine pack.
     (work / args.game / 'progs').mkdir()
-    shutil.copy2(root / 'Misc/vq_pak/progs/quiver_ripple.mdl', work / args.game / 'progs/glock.mdx')
+    shutil.copy2(root / 'Misc/vq_pak/progs/quiver_ripple.mdl', work / args.game / 'progs/editor_marker.mdl')
+    with (work / args.game / 'scripts/ripple.qs').open('a') as script:
+        script.write('\nvoid quiver_map_start() { precache_model("progs/editor_marker.mdl"); }\n')
     (work / args.game / 'scripts/bad.qs').write_text('void bad( {\n')
     if args.stress_map:
         shutil.copy2(root / 'Misc/maps/ecs32768.map', work / args.game / 'maps/ecs32768.map')
@@ -128,41 +131,57 @@ def main():
             raise RuntimeError('could not start sector editor')
         if 'World script updated' not in command('editor_script scripts/ripple.qs'):
             raise RuntimeError('could not set world script')
-        start = len(engine.text())
-        # Nondefault filters used to trigger sampler creation before the child had a Vulkan device.
-        command('vid_filter 0\nvid_anisotropic 0\neditor_play')
-        engine.wait(lambda text: 'Scripted playtest started' in text, start)
-        packages = list(work.glob('__quiver_editor_*'))
-        if len(packages) != 1 or not (packages[0] / 'progs.dat').is_file():
-            raise RuntimeError(f'isolated game package missing: {packages}')
-        if len(list((packages[0] / 'maps').glob('*.bsp'))) != 1:
-            raise RuntimeError('compiled map was not copied into the game package')
-        settings = (packages[0] / 'quiver_playtest_render.cfg').read_text().splitlines()
-        if 'vid_filter "0"' not in settings or 'vid_anisotropic "0"' not in settings:
-            raise RuntimeError('playtest did not inherit the editor texture filters')
-        children_file = Path(f'/proc/{engine.process.pid}/task/{engine.process.pid}/children')
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            children = children_file.read_text().split()
-            if children:
-                child = int(children[0])
-                break
-            time.sleep(.05)
-        if child is None:
-            raise RuntimeError('playtest child did not remain running')
-        child_args = Path(f'/proc/{child}/cmdline').read_bytes().rstrip(b'\0').split(b'\0')
-        if b'-quiver-playtest-render' not in child_args:
-            raise RuntimeError('playtest child was not told to load the editor render settings')
-        child_games = [os.fsdecode(child_args[i + 1]) for i, value in enumerate(child_args[:-1]) if value == b'-game']
-        if child_games != [args.game, packages[0].name]:
-            raise RuntimeError(f'child lost original mod search paths or changed priority: {child_games}')
-        engine.wait(lambda text: 'player entered the game' in text, start)
-        if args.stress_map:
-            engine.wait(lambda text: 'ECS stress: scripted local visuals active (32768 markers)' in text, start)
-        # The child belongs to the isolated harness; stop it before closing the parent.
-        os.kill(child, signal.SIGTERM)
-        engine.wait(lambda text: 'Scripted playtest ended' in text or 'Scripted playtest failed' in text, start)
-        child = None
+        for method in ((1, 2) if args.kru_tent else (0,)):
+            earlier = set(work.glob('__quiver_editor_*'))
+            start = len(engine.text())
+            # Nondefault filters used to trigger sampler creation before the child had a Vulkan device.
+            setup = 'vid_filter 0\nvid_anisotropic 0\n'
+            if method:
+                setup += (f'r_width 640\nr_height 360\nr_upscalefilter 2\nr_tent 2\nr_kru_tent {method}\n'
+                          'vid_fsaa 0\nwait\nwait\n')
+            command(setup + 'editor_play')
+            engine.wait(lambda text: 'Scripted playtest started' in text, start)
+            packages = list(set(work.glob('__quiver_editor_*')) - earlier)
+            if len(packages) != 1 or not (packages[0] / 'progs.dat').is_file():
+                raise RuntimeError(f'isolated game package missing: {packages}')
+            if len(list((packages[0] / 'maps').glob('*.bsp'))) != 1:
+                raise RuntimeError('compiled map was not copied into the game package')
+            settings = (packages[0] / 'quiver_playtest_render.cfg').read_text().splitlines()
+            if 'vid_filter "0"' not in settings or 'vid_anisotropic "0"' not in settings:
+                raise RuntimeError('playtest did not inherit the editor texture filters')
+            if method:
+                for name, value in (('r_upscalefilter', 2), ('r_tent', 2), ('r_kru_tent', method)):
+                    if f'{name} "{value}"' not in settings:
+                        raise RuntimeError(f'playtest did not inherit {name}')
+            children_file = Path(f'/proc/{engine.process.pid}/task/{engine.process.pid}/children')
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                children = children_file.read_text().split()
+                if children:
+                    child = int(children[0])
+                    break
+                time.sleep(.05)
+            if child is None:
+                raise RuntimeError('playtest child did not remain running')
+            child_args = Path(f'/proc/{child}/cmdline').read_bytes().rstrip(b'\0').split(b'\0')
+            if b'-quiver-playtest-render' not in child_args:
+                raise RuntimeError('playtest child was not told to load the editor render settings')
+            child_games = [os.fsdecode(child_args[i + 1]) for i, value in enumerate(child_args[:-1]) if value == b'-game']
+            if child_games != [args.game, packages[0].name]:
+                raise RuntimeError(f'child lost original mod search paths or changed priority: {child_games}')
+            engine.wait(lambda text: 'player entered the game' in text, start)
+            if method:
+                expected = 'spatial' if method == 1 else 'temporal'
+                log = engine.text()[start:]
+                child_log = log[log.index('Scripted playtest started'):]
+                if f'640x360 to 1280x720 with {expected} 2x TENT' not in child_log:
+                    raise RuntimeError(f'child failed to activate {expected} 2x TENT')
+            if args.stress_map:
+                engine.wait(lambda text: 'ECS stress: scripted local visuals active (32768 markers)' in text, start)
+            # The child belongs to the isolated harness; stop it before closing the parent.
+            os.kill(child, signal.SIGTERM)
+            engine.wait(lambda text: 'Scripted playtest ended' in text or 'Scripted playtest failed' in text, start)
+            child = None
         if 'World script updated' not in command('editor_script scripts/bad.qs'):
             raise RuntimeError('could not switch to invalid script')
         start = len(engine.text())

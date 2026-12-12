@@ -17,6 +17,11 @@ progs/quiver_blood.mdl_0.openpbr
 progs/quiver_blood_lying.mdl
 progs/quiver_blood_lying.mdl_0.openpbr
 progs/quiver_ripple.mdl
+progs/v_glock.mdx
+progs/v_glock.md5anim
+progs/v_glock_00_00_00.png
+progs/v_glock_01_00_00.png
+progs/v_glock_02_00_00.png
 maps/e1m1@c49d.ent
 maps/e1m2@0caa.ent
 maps/e1m4@958e.ent
