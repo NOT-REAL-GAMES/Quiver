@@ -2,6 +2,7 @@
  * may be said back. On a listen server the client reads what its own player
  * is shown straight from the server (sv_dialogue.h). See docs/dialogue.md. */
 #include "quakedef.h"
+#include "in_sdl.h"
 #include "sv_dialogue.h"
 
 /* How big the words are on a screen 720 high, and how many lines a thing said may run to. */
@@ -15,6 +16,9 @@
 #define CLICK_AFTER	   0.25f
 
 static cvar_t scr_dialogue_scale = {"scr_dialogue_scale", "1", CVAR_ARCHIVE};
+
+static int reply_serial;
+static int selected_reply;
 
 static unsigned CL_Dialogue_Hash (unsigned a, unsigned b)
 {
@@ -118,18 +122,43 @@ static int CL_Dialogue_ReplyUnderMouse (const dialogue_view_t *view, const dialo
 	return row < view->reply_count ? row : -1;
 }
 
-/* The mouse is free while someone talks: the left button on a reply gives it, and anywhere else goes on, as fire does. */
+static void CL_Dialogue_UpdateSelection (const dialogue_view_t *view)
+{
+	if (!view->reply_count || view->serial != reply_serial)
+		selected_reply = 0;
+	reply_serial = view->serial;
+}
+
 qboolean CL_Dialogue_KeyEvent (int key, qboolean down)
 {
 	/* Only the press: the button's release still reaches the game, which may have seen it pressed before the talk began. */
-	if (key != K_MOUSE1 || !down || key_dest != key_game) return false;
+	if (!down || key_dest != key_game) return false;
+	const qboolean navigate = key == K_DPAD_UP || key == K_DPAD_DOWN;
+	const qboolean confirm = key == K_ABUTTON || key == K_XBUTTON || key == K_RTRIGGER;
+	if (key != K_MOUSE1 && !navigate && !confirm) return false;
+
 	dialogue_view_t view;
 	if (!CL_Dialogue_View (&view)) return false;
+	CL_Dialogue_UpdateSelection (&view);
+	if (navigate)
+	{
+		if (view.reply_count)
+		{
+			const int direction = key == K_DPAD_UP ? -1 : 1;
+			selected_reply = (selected_reply + direction + view.reply_count) % view.reply_count;
+		}
+		return true;
+	}
+
 	if (view.reply_count)
 	{
-		dialogue_layout_t layout;
-		CL_Dialogue_Layout (&view, &layout);
-		const int reply = CL_Dialogue_ReplyUnderMouse (&view, &layout);
+		int reply = selected_reply;
+		if (!confirm)
+		{
+			dialogue_layout_t layout;
+			CL_Dialogue_Layout (&view, &layout);
+			reply = CL_Dialogue_ReplyUnderMouse (&view, &layout);
+		}
 		if (reply >= 0 && view.replies_for > CLICK_AFTER) Cbuf_AddText (va ("dialogue reply %d\n", reply + 1));
 	}
 	else
@@ -140,7 +169,13 @@ qboolean CL_Dialogue_KeyEvent (int key, qboolean down)
 void CL_Dialogue_Draw (cb_context_t *cbx)
 {
 	dialogue_view_t view;
-	if (!CL_Dialogue_View (&view)) return;
+	if (!CL_Dialogue_View (&view))
+	{
+		reply_serial = 0;
+		selected_reply = 0;
+		return;
+	}
+	CL_Dialogue_UpdateSelection (&view);
 
 	GL_SetCanvas (cbx, CANVAS_DEFAULT);
 	dialogue_layout_t layout;
@@ -199,7 +234,8 @@ void CL_Dialogue_Draw (cb_context_t *cbx)
 	if (view.reply_count)
 	{
 		at_y = layout.replies_y;
-		const int under_mouse = CL_Dialogue_ReplyUnderMouse (&view, &layout);
+		const int focused_reply =
+			key_dest == key_game && IN_GamepadInputActive () ? selected_reply : CL_Dialogue_ReplyUnderMouse (&view, &layout);
 		for (int i = 0; i < view.reply_count; ++i)
 		{
 			char words[DIALOGUE_TEXT], shown[DIALOGUE_TEXT + 8];
@@ -224,9 +260,9 @@ void CL_Dialogue_Draw (cb_context_t *cbx)
 				g = 0.85f - 0.6f * along;
 				b = 0.55f - 0.4f * along;
 			}
-			if (i == under_mouse)
+			if (i == focused_reply)
 			{
-				/* The one the mouse is over is lit, and a little brighter. */
+				/* The focused reply is lit and a little brighter. */
 				Draw_FillRGBA (cbx, x + pad * 0.5f, at_y + (float)i * line_high, wide - pad, line_high, colour[0], colour[1], colour[2], 0.16f);
 				r = q_min (1.0f, r + 0.05f);
 				g = q_min (1.0f, g + 0.12f);

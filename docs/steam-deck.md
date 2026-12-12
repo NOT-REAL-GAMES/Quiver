@@ -50,6 +50,40 @@ buffer atomics on 64-bit shader integers. When KRU is unavailable for the
 current video mode, the game uses the smooth filter. The smooth filter is
 also available directly with `r_upscalefilter 1`.
 
+## Controller controls
+
+Use the **Gamepad** template for Quiver in Steam Input if the Deck is
+sending desktop mouse and keyboard input. The left stick moves forward and
+back and strafes side to side. The right stick aims.
+
+| Button | Action |
+| --- | --- |
+| A | Jump / swim up |
+| B | Crouch |
+| X | Interact |
+| Y | Reload the Glock |
+| LB / RB | Previous / next weapon |
+| LT (L2) | Hold and use the right stick to lean |
+| RT | Fire |
+| Left stick click | Run |
+| Right stick click | Quick zoom |
+| D-pad up | Flashlight |
+| Menu (☰) | Open the menu |
+| View (⧉) | Map and score |
+
+In conversations, use the D-pad or left stick to choose a reply. Press A, X,
+or RT to advance or confirm.
+
+The local HLD startup config clears the four keyboard arrow bindings for
+movement and turning because Steam's Desktop layout emits those keys from
+both the left stick and the D-pad. The arrows still navigate menus, and E,
+S, D, and F handle keyboard movement.
+
+New configurations get these bindings automatically. To apply them to a
+saved configuration, add `+exec gamepad.cfg` to the launch command or run
+`exec gamepad.cfg` in the console once. Use **Options → Controller → Button
+Bindings** to change individual buttons.
+
 ## Measured on Deck OLED
 
 The editor launched a freshly compiled `hld_e1m1` via F9. KRU reconstructed

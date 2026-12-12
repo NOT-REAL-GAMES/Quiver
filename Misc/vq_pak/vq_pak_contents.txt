@@ -31,6 +31,7 @@ textures/stone1_orm.png
 fonts/quiver_ui.png
 fonts/quiver_ui.json
 default.cfg
+gamepad.cfg
 steamdeck.cfg
 templates/door_hinged.node.json
 templates/drawer_slider.node.json

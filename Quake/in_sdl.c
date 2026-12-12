@@ -124,6 +124,11 @@ void IN_SetGamepadInputActive (qboolean active)
 	gamepad_input_active = active;
 }
 
+qboolean IN_GamepadInputActive (void)
+{
+	return joy_enable.value && joy_active_controller && gamepad_input_active;
+}
+
 static qboolean IN_JoyActive (void)
 {
 	return joy_enable.value && joy_active_controller && (joy_always_active.value || gamepad_input_active);
@@ -842,6 +847,17 @@ void IN_Commands (void)
 	}
 }
 
+static qboolean IN_GamepadLeaning (void)
+{
+	for (int i = 0; i < countof (in_lean.down); ++i)
+	{
+		const int key = in_lean.down[i];
+		if (key >= K_LTHUMB && key <= K_TOUCHPAD_ALT)
+			return true;
+	}
+	return false;
+}
+
 /*
 ================
 IN_JoyMove
@@ -860,7 +876,7 @@ void IN_JoyMove (usercmd_t *cmd)
 	if (!joy_active_controller)
 		return;
 
-	if (cl.paused || key_dest != key_game)
+	if (cl.paused || key_dest != key_game || EditorUI_IsActive () || ModelEditor_IsActive () || Faceposer_IsActive () || CL_Dialogue_Showing ())
 		return;
 
 	moveRaw.x = joy_axisstate.axisvalue[SDL_GAMEPAD_AXIS_LEFTX];
@@ -896,6 +912,14 @@ void IN_JoyMove (usercmd_t *cmd)
 
 	if (CL_AngleLocked ())
 		return;
+
+	if (IN_GamepadLeaning ())
+	{
+		cl_lean_want[0] = lookDeadzone.x;
+		cl_lean_want[1] = -lookDeadzone.y;
+		IN_ResetFlickState ();
+		return;
+	}
 
 	if (joy_flick.value && gyro_present && gyro_enable.value)
 	{
@@ -969,7 +993,8 @@ void IN_JoyMove (usercmd_t *cmd)
 static void IN_GyroMove (void)
 {
 	float scale;
-	if (!gyro_enable.value || !gyro_present || !IN_JoyActive () || gyro_calibration_samples || cl.paused || key_dest != key_game || CL_AngleLocked ())
+	if (!gyro_enable.value || !gyro_present || !IN_JoyActive () || gyro_calibration_samples || cl.paused || key_dest != key_game || CL_AngleLocked () ||
+		EditorUI_IsActive () || ModelEditor_IsActive () || Faceposer_IsActive () || CL_Dialogue_Showing ())
 		return;
 
 	scale = (180.f / M_PI) * host_rawframetime;
@@ -1014,6 +1039,10 @@ void IN_MouseMove (usercmd_t *cmd)
 
 	// do pause check after resetting total_d* so mouse movements during pause don't accumulate
 	if (cl.paused || key_dest != key_game)
+		return;
+
+	// A desktop gamepad layout may also send mouse motion from the aim stick.
+	if (IN_GamepadLeaning ())
 		return;
 
 	if (CL_Leaning ())
