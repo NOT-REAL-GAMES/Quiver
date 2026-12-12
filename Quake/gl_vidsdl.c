@@ -1627,7 +1627,7 @@ static void GL_InitDevice (void)
 	uint32_t	numEnabledExtensions = 1;
 	vulkan_globals.kru_supported = shader_atomic_int64_features.shaderBufferInt64Atomics &&
 		vulkan_globals.device_features.shaderInt64 && vulkan_globals.device_features.shaderStorageImageExtendedFormats;
-	const VkFormat kru_formats[] = {VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT};
+	const VkFormat kru_formats[] = {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT};
 	for (size_t i = 0; vulkan_globals.kru_supported && i < countof (kru_formats); ++i)
 	{
 		VkFormatProperties format;

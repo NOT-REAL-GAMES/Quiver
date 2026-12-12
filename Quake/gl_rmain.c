@@ -577,6 +577,17 @@ static void R_KRU_SetupCamera (void)
 	VectorCopy (vpn, camera->forward);
 	memcpy (camera->unjittered, vulkan_globals.view_projection_matrix, sizeof (camera->unjittered));
 	memcpy (camera->frame.previous_view_projection, continuous ? previous->unjittered : camera->unjittered, sizeof (camera->unjittered));
+	/* Where last frame's surfaces are now. This frame's own turn is in it, so
+	 * nothing has to assume that the camera kept its speed. */
+	float previous_inverse[16];
+	memset (camera->frame.previous_to_current, 0, sizeof (camera->frame.previous_to_current));
+	for (int i = 0; i < 16; i += 5)
+		camera->frame.previous_to_current[i] = 1.0f;
+	if (continuous && Radiance_InvertMatrix (previous->unjittered, previous_inverse))
+	{
+		memcpy (camera->frame.previous_to_current, camera->unjittered, sizeof (camera->unjittered));
+		MatrixMultiply (camera->frame.previous_to_current, previous_inverse);
+	}
 	memcpy (camera->frame.jitter, jitter, sizeof (jitter));
 	camera->frame.near_plane = vulkan_globals.projection_matrix[14];
 	camera->frame.previous_valid = continuous;
@@ -827,7 +838,7 @@ void R_DrawViewModel (cb_context_t *cbx)
 	R_BeginDebugUtilsLabel (cbx, "View Model");
 
 	// hack the depth range to prevent view model from poking into walls
-	R_SceneViewport (cbx, 0.7f);
+	R_SceneViewport (cbx, R_VIEWMODEL_MIN_DEPTH);
 
 	int aliaspolys = 0;
 	R_DrawAliasModel (cbx, currententity, &aliaspolys);

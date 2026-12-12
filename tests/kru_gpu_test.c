@@ -186,9 +186,10 @@ typedef struct
 	int32_t render_size[2], output_size[2];
 	float jitter[2];
 	uint32_t use_history, flags;
-	float depth_params[2], unused[2];
+	float depth_params[2], attached_depth, unused;
+	float viewport[4], previous_to_current[16];
 } kru_push_t;
-_Static_assert (sizeof (kru_push_t) == 48, "KRU push constants");
+_Static_assert (sizeof (kru_push_t) == 128, "KRU push constants");
 
 enum
 {
@@ -239,14 +240,17 @@ static void write_descriptors (const fixture_t *f)
 	vkUpdateDescriptorSets (dev, BINDINGS, writes, 0, NULL);
 }
 
-static fixture_t make_fixture (int output_width, int output_height, const char *splat, const char *resolve)
+static fixture_t make_sized_fixture (int render_width, int render_height, int output_width, int output_height,
+	const char *splat, const char *resolve)
 {
 	fixture_t f = {.parameters = {
-		.render_size = {WIDTH, HEIGHT}, .output_size = {output_width, output_height},
-		.flags = KRU_LINEAR_COLOR | KRU_LINEAR_DEPTH, .depth_params = {4, 65536}}};
+		.render_size = {render_width, render_height}, .output_size = {output_width, output_height},
+		.flags = KRU_LINEAR_COLOR | KRU_LINEAR_DEPTH, .depth_params = {4, 65536},
+		.viewport = {0, 0, (float)output_width, (float)output_height},
+		.previous_to_current = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}}}; /* a camera that has not moved */
 	const VkFormat formats[BINDINGS] = {
 		[INPUT_COLOR] = VK_FORMAT_R32G32B32A32_SFLOAT, [INPUT_DEPTH] = VK_FORMAT_R32_SFLOAT,
-		[INPUT_MOTION] = VK_FORMAT_R32G32_SFLOAT, [OLD_COLOR] = VK_FORMAT_R16G16B16A16_SFLOAT,
+		[INPUT_MOTION] = VK_FORMAT_R32G32B32A32_SFLOAT, [OLD_COLOR] = VK_FORMAT_R16G16B16A16_SFLOAT,
 		[OLD_STATS] = VK_FORMAT_R16G16B16A16_SFLOAT, [OLD_GEOMETRY] = VK_FORMAT_R32G32B32A32_SFLOAT,
 		[NEXT_COLOR] = VK_FORMAT_R16G16B16A16_SFLOAT, [NEXT_STATS] = VK_FORMAT_R16G16B16A16_SFLOAT,
 		[NEXT_GEOMETRY] = VK_FORMAT_R32G32B32A32_SFLOAT};
@@ -261,7 +265,7 @@ static fixture_t make_fixture (int output_width, int output_height, const char *
 		VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
 		if (i >= OLD_COLOR)
 			usage |= VK_IMAGE_USAGE_STORAGE_BIT;
-		f.image[i] = make_image (i < OLD_COLOR ? WIDTH : output_width, i < OLD_COLOR ? HEIGHT : output_height, formats[i], usage);
+		f.image[i] = make_image (i < OLD_COLOR ? render_width : output_width, i < OLD_COLOR ? render_height : output_height, formats[i], usage);
 	}
 	f.winners_size = (VkDeviceSize)output_width * output_height * sizeof (uint64_t);
 	f.winners = buffer_of (f.winners_size, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &f.winners_memory);
@@ -286,6 +290,11 @@ static fixture_t make_fixture (int output_width, int output_height, const char *
 	f.resolve = test_pipeline (f.layout, resolve);
 	write_descriptors (&f);
 	return f;
+}
+
+static fixture_t make_fixture (int output_width, int output_height, const char *splat, const char *resolve)
+{
+	return make_sized_fixture (WIDTH, HEIGHT, output_width, output_height, splat, resolve);
 }
 
 static void free_fixture (fixture_t *f)
@@ -346,7 +355,8 @@ static void advance_history (fixture_t *f)
 
 typedef struct
 {
-	float color[WIDTH * HEIGHT][4], depth[WIDTH * HEIGHT], motion[WIDTH * HEIGHT][2];
+	/* motion: the offset to the previous frame, then the share of it that is the surface's own. */
+	float color[WIDTH * HEIGHT][4], depth[WIDTH * HEIGHT], motion[WIDTH * HEIGHT][4];
 } frame_t;
 typedef struct
 {
@@ -448,13 +458,16 @@ static void check_motion (fixture_t *f)
 	frame_t frame = constant_frame (0.25f, 0.5f, 0.75f, 16);
 	for (int at = 0; at < WIDTH * HEIGHT; ++at)
 	{
+		/* The camera gives the wall (0.75,-0.5); the rest is the wall's own. */
 		frame.motion[at][0] = 1.25f;
 		frame.motion[at][1] = -0.75f;
+		frame.motion[at][2] = 0.5f;
+		frame.motion[at][3] = -0.25f;
 	}
-	/* Adjacent output pixels over this foreground point inherit its motion. */
-	frame.depth[2 * WIDTH + 3] = 8;
-	frame.motion[2 * WIDTH + 3][0] = -0.375f;
-	frame.motion[2 * WIDTH + 3][1] = 0.5f;
+	const int front = 2 * WIDTH + 3;
+	frame.depth[front] = 8;
+	frame.motion[front][0] = frame.motion[front][2] = -0.375f;
+	frame.motion[front][1] = frame.motion[front][3] = 0.5f;
 	upload_frame (f, &frame);
 	f->parameters.use_history = 0;
 	run_frame (f, true);
@@ -462,13 +475,60 @@ static void check_motion (fixture_t *f)
 	read_history (f, &history);
 	const float *back = history.geometry[1 * OUT_WIDTH + 1];
 	check_close (back[0], 16, 0.001, "background depth");
-	check_close (back[1], -2.5, 0.001, "output X motion, reversed for forward splat");
-	check_close (back[2], 1.5, 0.001, "output Y motion, reversed for forward splat");
-	const float *near = history.geometry[4 * OUT_WIDTH + 8]; /* Render (4,2), one texel to the right of front. */
-	check_close (near[0], 8, 0.001, "nearest-depth motion dilation");
-	check_close (near[1], 0.75, 0.001, "dilated foreground X motion");
-	check_close (near[2], -1.0, 0.001, "dilated foreground Y motion");
-	puts ("PASS: motion sign, render-to-output units and nearest-depth dilation");
+	check_close (back[1], -1.0, 0.001, "own X motion in output pixels, reversed for the forward splat");
+	check_close (back[2], 0.5, 0.001, "own Y motion in output pixels, reversed for the forward splat");
+	const float *near = history.geometry[4 * OUT_WIDTH + 6]; /* Render (3,2): the front point itself. */
+	check_close (near[0], 8, 0.001, "front depth");
+	check_close (near[1], 0.75, 0.001, "front X motion");
+	check_close (near[2], -1.0, 0.001, "front Y motion");
+	/* Render (4,2) is beside the front point. Its history is still the wall:
+	 * a thin front surface must not claim the background next to it. */
+	const float *beside = history.geometry[4 * OUT_WIDTH + 8];
+	check_close (beside[0], 16, 0.001, "a pixel beside a nearer surface keeps its own depth");
+	check_close (beside[1], -1.0, 0.001, "a pixel beside a nearer surface keeps its own motion");
+	puts ("PASS: motion sign, render-to-output units, and history of each pixel's own surface");
+}
+
+/* Beside a nearer surface a pixel can be either surface. History decides. */
+static void check_edge_motion (fixture_t *f)
+{
+	frame_t frame = constant_frame (0.25f, 0.5f, 0.75f, 16);
+	for (int at = 0; at < WIDTH * HEIGHT; ++at)
+		frame.motion[at][0] = 1; /* the wall was two output pixels to the right */
+	frame.depth[2 * WIDTH + 3] = 8;
+	frame.motion[2 * WIDTH + 3][0] = -1; /* the front point was two to the left */
+	upload_frame (f, &frame);
+	f->parameters.use_history = 1;
+	const int pixel_x = 8, pixel_y = 4; /* render (4,2), beside the front point */
+	float red[2];
+	for (int front_in_history = 0; front_in_history < 2; ++front_in_history)
+	{
+		history_t old = {0}, next;
+		for (int y = 0; y < OUT_HEIGHT; ++y)
+			for (int x = 0; x < OUT_WIDTH; ++x)
+			{
+				const int at = y * OUT_WIDTH + x;
+				old.color[at][0] = half_of ((float)x / OUT_WIDTH); /* red tells where history was read */
+				old.color[at][1] = half_of (0.5f);
+				old.color[at][2] = half_of (0.75f);
+				old.stats[at][0] = half_of (4);
+				old.stats[at][3] = half_of (1);
+				old.geometry[at][0] = 16;
+			}
+		if (front_in_history)
+			old.geometry[pixel_y * OUT_WIDTH + pixel_x - 2][0] = 8;
+		upload_history (f, &old);
+		run_frame (f, true);
+		read_history (f, &next);
+		red[front_in_history] = read_half (next.color[pixel_y * OUT_WIDTH + pixel_x][0]);
+	}
+	/* Current red is 0.25. History is 0.375 two to the left and 0.625 two to the right. */
+	if (!(red[1] > 0.25f && red[1] < 0.375f && red[0] > 0.45f && red[0] < 0.625f))
+	{
+		fprintf (stderr, "edge motion: red %.4f with the front surface in history, %.4f without\n", red[1], red[0]);
+		exit (1);
+	}
+	puts ("PASS: beside a nearer surface, history shows which motion a pixel follows");
 }
 
 static uint64_t winner_key (float depth, uint32_t source)
@@ -516,6 +576,43 @@ static void check_splat (fixture_t *f)
 	puts ("PASS: splat collisions choose nearest, then first index; reject expired/off-screen/invalid");
 }
 
+/* The splat follows the camera through the stored depth, and adds only the
+ * surface's own motion. What rides with the view stays where it is. */
+static void check_camera_splat (fixture_t *f)
+{
+	const kru_push_t saved = f->parameters;
+	float *m = f->parameters.previous_to_current;
+	m[12] = 2.0f * 3.0f / OUT_WIDTH; /* a turn: three pixels right at every depth */
+	m[8] = 2.0f * 4.0f / OUT_WIDTH; /* a step aside: four more at the near plane, depth 4 */
+	f->parameters.attached_depth = 0.7f;
+	history_t old = {0};
+	set_geometry (&old, 2, 3, 8, 0, 0, 1); /* 3 + 4 * 4 / 8 = 5 right */
+	set_geometry (&old, 2, 5, 16, 0, 0, 1); /* 3 + 4 * 4 / 16 = 4 right */
+	set_geometry (&old, 2, 7, 8, 1, 1, 1); /* and its own (1,1) */
+	set_geometry (&old, 2, 9, 5, 1, 0, 1); /* reversed Z 0.8: with the view, so only its own */
+	upload_history (f, &old);
+	f->parameters.use_history = 1;
+	run_frame (f, false);
+	const uint64_t *data;
+	OK (vkMapMemory (dev, f->winners_memory, 0, f->winners_size, 0, (void **)&data));
+	for (uint32_t i = 0; i < OUT_WIDTH * OUT_HEIGHT; ++i)
+	{
+		uint64_t expected = UINT64_MAX;
+		if (i == 3 * OUT_WIDTH + 7)
+			expected = winner_key (8, 3 * OUT_WIDTH + 2);
+		else if (i == 5 * OUT_WIDTH + 6)
+			expected = winner_key (16, 5 * OUT_WIDTH + 2);
+		else if (i == 8 * OUT_WIDTH + 8)
+			expected = winner_key (8, 7 * OUT_WIDTH + 2);
+		else if (i == 9 * OUT_WIDTH + 3)
+			expected = winner_key (5, 9 * OUT_WIDTH + 2);
+		assert (data[i] == expected);
+	}
+	vkUnmapMemory (dev, f->winners_memory);
+	f->parameters = saved;
+	puts ("PASS: the splat follows the camera by depth, adds a surface's own motion, and leaves the view model");
+}
+
 static void check_disocclusion (fixture_t *f)
 {
 	const frame_t current = constant_frame (0.25f, 0.5f, 0.75f, 32);
@@ -543,16 +640,29 @@ static void check_disocclusion (fixture_t *f)
 		check_close (next.geometry[at][0], 32, 0.001, "revealed surface depth");
 		check_close (next.geometry[at][3], 1, 0.001, "revealed surface starts fresh");
 	}
-	const int source_x = 2, source_y = 2, target_x = 4;
+	const int source_x = 6, source_y = 6, target_x = 8;
 	set_geometry (&old, source_x, source_y, 8, target_x - source_x, 0, 1);
 	upload_history (f, &old);
 	run_frame (f, true);
 	read_history (f, &next);
-	const float *preserved = next.geometry[source_y * OUT_WIDTH + target_x];
-	check_close (preserved[0], 8, 0.001, "surviving nearer splat depth");
-	check_close (preserved[1], target_x - source_x, 0.001, "surviving splat keeps forward motion");
-	check_close (preserved[3], 0.6, 0.001, "surviving splat decays persistence");
-	puts ("PASS: disocclusion rejects departing history and decays a surviving foreground splat");
+	const float *claimed = next.geometry[source_y * OUT_WIDTH + target_x];
+	/* The history around it is as near or nearer: a wide surface. This frame's
+	 * samples would have found it, so it has gone, and its picture goes too. */
+	check_close (claimed[0], 32, 0.001, "a wide surface that left is not carried");
+	check_close (claimed[3], 1, 0.001, "the revealed surface under it starts fresh");
+	check_color (&next, source_y * OUT_WIDTH + target_x, (const double[]){0.25, 0.5, 0.75}, 0.001,
+		"a wide surface that left takes its picture with it");
+
+	/* With farther history on both sides it is too thin for every frame's samples. */
+	set_geometry (&old, source_x - 5, source_y, 64, OUT_WIDTH, 0, 1);
+	set_geometry (&old, source_x + 5, source_y, 64, OUT_WIDTH, 0, 1);
+	upload_history (f, &old);
+	run_frame (f, true);
+	read_history (f, &next);
+	check_close (claimed[0], 8, 0.001, "surviving thin splat depth");
+	check_close (claimed[1], target_x - source_x, 0.001, "surviving splat keeps its own motion");
+	check_close (claimed[3], 0.6, 0.001, "surviving splat decays persistence");
+	puts ("PASS: disocclusion rejects departing history, drops a wide surface that left and keeps a thin one");
 }
 
 static int clamp_pixel (int coordinate, int length)
@@ -681,20 +791,207 @@ static void check_fractional (fixture_t *f)
 	puts ("PASS: fractional scale, edge reconstruction and partial workgroups");
 }
 
+/* A wall, a wide pillar and a pole under one render pixel wide, seen by a
+ * camera that turns at a speed that changes every frame while it steps aside. */
+enum { TURN_RENDER_WIDTH = 64, TURN_RENDER_HEIGHT = 40, TURN_WIDTH = 160, TURN_HEIGHT = 100, TURN_STILL = 20 };
+static const float turn_wall[3] = {0.3f, 0.03f, 0.01f}, turn_pillar[3] = {0.03f, 0.2f, 0.8f}, turn_pole[3] = {0.002f, 0.002f, 0.002f};
+
+static double turn_wrap (double value)
+{
+	value = fmod (value, 160.0);
+	return value < 0 ? value + 160.0 : value;
+}
+
+/* 0: wall, at depth 64. 1: pillar. 2: pole. Both at depth 24, sharing a shift. */
+static int turn_surface (double x, const double shift[2])
+{
+	const double front = turn_wrap (x + shift[1]);
+	return front < 24.0 ? 1 : front >= 80.0 && front < 81.6 ? 2 : 0;
+}
+
+static void check_turning (const char *splat, const char *resolve)
+{
+	static const double turns[] = {12, 34, 6, 28, 3, 22, 31, 9}, steps[] = {4, -3, 5, -4, 2, -5, 3, -2};
+	enum { MOVING = sizeof (turns) / sizeof (turns[0]) };
+	const double scale = (double)TURN_WIDTH / TURN_RENDER_WIDTH, near = 4;
+	fixture_t f = make_sized_fixture (TURN_RENDER_WIDTH, TURN_RENDER_HEIGHT, TURN_WIDTH, TURN_HEIGHT, splat, resolve);
+	f.parameters.flags = KRU_LINEAR_COLOR; /* reversed Z, as the engine gives it */
+	f.parameters.depth_params[0] = (float)near;
+	static float color[TURN_RENDER_WIDTH * TURN_RENDER_HEIGHT][4], depth[TURN_RENDER_WIDTH * TURN_RENDER_HEIGHT];
+	static float motion[TURN_RENDER_WIDTH * TURN_RENDER_HEIGHT][4];
+	static uint16_t out[TURN_WIDTH * TURN_HEIGHT][4];
+	double shift[2] = {1000.3, 1000.3}, worst_copy = 0, worst_gap = 0, worst_still_pole = 0, worst_moving_pole = 0;
+	for (int frame = 0; frame < TURN_STILL + MOVING; ++frame)
+	{
+		const double turn = frame < TURN_STILL ? 0 : turns[frame - TURN_STILL], step = frame < TURN_STILL ? 0 : steps[frame - TURN_STILL];
+		const double moved[2] = {turn + step * 24.0 / 64.0, turn + step}; /* a step aside moves each by 1 / depth */
+		shift[0] += moved[0];
+		shift[1] += moved[1];
+		/* The sixteen jitter offsets the engine cycles through. */
+		float jitter[2] = {-0.5f, -0.5f};
+		for (int axis = 0; axis < 2; ++axis)
+		{
+			float digit = 1;
+			for (int index = frame % 16 + 1, base = axis + 2; index; index /= base)
+				jitter[axis] += (digit /= (float)base) * (float)(index % base);
+		}
+		memcpy (f.parameters.jitter, jitter, sizeof (jitter));
+		float *m = f.parameters.previous_to_current;
+		m[12] = (float)(-2.0 * turn / TURN_WIDTH);
+		m[8] = (float)(-2.0 * step * (24.0 / near) / TURN_WIDTH);
+		for (int y = 0; y < TURN_RENDER_HEIGHT; ++y)
+			for (int x = 0; x < TURN_RENDER_WIDTH; ++x)
+			{
+				const int at = y * TURN_RENDER_WIDTH + x;
+				const int surface = turn_surface ((x + 0.5 - jitter[0]) * scale, shift);
+				memcpy (color[at], surface == 1 ? turn_pillar : surface == 2 ? turn_pole : turn_wall, sizeof (turn_wall));
+				depth[at] = (float)(near / (surface ? 24.0 : 64.0));
+				motion[at][0] = (float)(moved[surface != 0] / scale);
+			}
+		upload_image (&f.image[INPUT_COLOR], color, sizeof (color));
+		upload_image (&f.image[INPUT_DEPTH], depth, sizeof (depth));
+		upload_image (&f.image[INPUT_MOTION], motion, sizeof (motion));
+		f.parameters.use_history = frame > 0;
+		run_frame (&f, true);
+		read_image (&f.image[NEXT_COLOR], out, sizeof (out));
+		advance_history (&f);
+		if (frame < 16)
+			continue; /* every jitter offset has been seen once */
+
+		for (int x = 8; x < TURN_WIDTH - 8; ++x)
+		{
+			/* Plain wall for six pixels to either side, or a column the pole covers. */
+			bool wall = true, pole = true;
+			for (int tap = -24; tap <= 28; ++tap)
+				wall &= turn_surface (x + tap * 0.25, shift) == 0;
+			for (int tap = 0; tap <= 4; ++tap)
+				pole &= turn_surface (x + tap * 0.25, shift) == 2;
+			for (int y = 8; y < TURN_HEIGHT - 8 && (wall || pole); ++y)
+			{
+				const float red = read_half (out[y * TURN_WIDTH + x][0]), blue = read_half (out[y * TURN_WIDTH + x][2]);
+				assert (isfinite (red) && isfinite (blue));
+				if (wall)
+				{
+					worst_copy = fmax (worst_copy, blue - turn_wall[2]); /* the pillar's blue, where it is not */
+					worst_gap = fmax (worst_gap, turn_wall[0] - red); /* the pole's dark, where it is not */
+				}
+				else if (frame < TURN_STILL)
+					worst_still_pole = fmax (worst_still_pole, red - turn_pole[0]);
+				else
+					worst_moving_pole = fmax (worst_moving_pole, red - turn_pole[0]);
+			}
+		}
+	}
+	free_fixture (&f);
+	printf ("Turning: pillar copied onto the wall %.4f, pole copied onto the wall %.4f, pole missing %.4f still and %.4f moving\n",
+		worst_copy, worst_gap, worst_still_pole, worst_moving_pole);
+	/* The pillar is 0.79 bluer than the wall, and the wall 0.3 redder than the pole. */
+	assert (worst_copy < 0.05);
+	assert (worst_gap < 0.1);
+	assert (worst_still_pole < 0.1);
+	puts ("PASS: a turn at a changing speed copies neither pillar nor pole onto the wall, and a still pole stays whole");
+}
+
+/* A bright figure in front of a plain dark wall, at four by three output
+ * pixels to the render pixel, passed by a camera that steps aside by a
+ * different amount every frame. The wall the figure uncovers must stay the wall. */
+enum { STRAFE_RENDER_WIDTH = 48, STRAFE_RENDER_HEIGHT = 36, STRAFE_WIDTH = 192, STRAFE_HEIGHT = 108, STRAFE_STILL = 18, STRAFE_AFTER = 3 };
+static const float strafe_wall[3] = {0.04f, 0.04f, 0.06f}, strafe_figure[3] = {0.5f, 0.5f, 0.6f};
+
+static bool strafe_is_figure (double x, double y, double shift)
+{
+	const double fx = x + shift;
+	/* a body, and an arm held out on a slant */
+	return (fx >= 40 && fx < 64 && y >= 20 && y < 90) || (fx >= 12 && fx < 40 && y >= 30 + (40 - fx) * 0.35 && y < 44 + (40 - fx) * 0.35);
+}
+
+static void check_strafe (const char *splat, const char *resolve)
+{
+	static const double steps[] = {2.3, 20.6, 4.6, 27.4, 3.4, 22.9, 9.1};
+	enum { MOVING = sizeof (steps) / sizeof (steps[0]) };
+	const double scale[2] = {(double)STRAFE_WIDTH / STRAFE_RENDER_WIDTH, (double)STRAFE_HEIGHT / STRAFE_RENDER_HEIGHT};
+	const double near = 4, figure_depth = 140, wall_depth = 400;
+	fixture_t f = make_sized_fixture (STRAFE_RENDER_WIDTH, STRAFE_RENDER_HEIGHT, STRAFE_WIDTH, STRAFE_HEIGHT, splat, resolve);
+	f.parameters.flags = KRU_LINEAR_COLOR; /* reversed Z, as the engine gives it */
+	f.parameters.depth_params[0] = (float)near;
+	static float color[STRAFE_RENDER_WIDTH * STRAFE_RENDER_HEIGHT][4], depth[STRAFE_RENDER_WIDTH * STRAFE_RENDER_HEIGHT];
+	static float motion[STRAFE_RENDER_WIDTH * STRAFE_RENDER_HEIGHT][4];
+	static uint16_t out[STRAFE_WIDTH * STRAFE_HEIGHT][4];
+	double shift = 0, worst = 0, total = 0;
+	long count = 0;
+	for (int frame = 0; frame < STRAFE_STILL + MOVING + STRAFE_AFTER; ++frame)
+	{
+		const double step = frame >= STRAFE_STILL && frame < STRAFE_STILL + MOVING ? -steps[frame - STRAFE_STILL] : 0;
+		shift += step; /* the figure moves right; the wall, farther off, by less */
+		float jitter[2] = {-0.5f, -0.5f};
+		for (int axis = 0; axis < 2; ++axis)
+		{
+			float digit = 1;
+			for (int index = frame % 16 + 1, base = axis + 2; index; index /= base)
+				jitter[axis] += (digit /= (float)base) * (float)(index % base);
+		}
+		memcpy (f.parameters.jitter, jitter, sizeof (jitter));
+		f.parameters.previous_to_current[8] = (float)(-2.0 * step * (figure_depth / near) / STRAFE_WIDTH);
+		for (int y = 0; y < STRAFE_RENDER_HEIGHT; ++y)
+			for (int x = 0; x < STRAFE_RENDER_WIDTH; ++x)
+			{
+				const int at = y * STRAFE_RENDER_WIDTH + x;
+				const bool figure = strafe_is_figure ((x + 0.5 - jitter[0]) * scale[0], (y + 0.5 - jitter[1]) * scale[1], shift);
+				memcpy (color[at], figure ? strafe_figure : strafe_wall, sizeof (strafe_wall));
+				depth[at] = (float)(near / (figure ? figure_depth : wall_depth));
+				motion[at][0] = (float)(step * (figure ? 1.0 : figure_depth / wall_depth) / scale[0]);
+			}
+		upload_image (&f.image[INPUT_COLOR], color, sizeof (color));
+		upload_image (&f.image[INPUT_DEPTH], depth, sizeof (depth));
+		upload_image (&f.image[INPUT_MOTION], motion, sizeof (motion));
+		f.parameters.use_history = frame > 0;
+		run_frame (&f, true);
+		read_image (&f.image[NEXT_COLOR], out, sizeof (out));
+		advance_history (&f);
+		if (frame < STRAFE_STILL)
+			continue;
+
+		for (int y = 8; y < STRAFE_HEIGHT - 8; ++y)
+			for (int x = 8; x < STRAFE_WIDTH - 8; ++x)
+			{
+				/* Wall, with no figure within two render pixels: nothing this frame's samples could blur into it. */
+				bool wall = true;
+				for (int dy = -6; dy <= 6 && wall; dy += 3)
+					for (int dx = -8; dx <= 8 && wall; dx += 2)
+						wall = !strafe_is_figure (x + 0.5 + dx, y + 0.5 + dy, shift);
+				if (!wall)
+					continue;
+				const float red = read_half (out[y * STRAFE_WIDTH + x][0]);
+				assert (isfinite (red));
+				const double excess = red - strafe_wall[0];
+				worst = fmax (worst, excess);
+				total += fmax (excess, 0.0);
+				++count;
+			}
+	}
+	free_fixture (&f);
+	printf ("Strafing: figure left on the wall, worst %.4f, mean %.6f\n", worst, total / count);
+	/* The figure is 0.46 brighter than the wall. Recording a followed pixel as the wall leaves 0.2 or more of it;
+	 * a fill or a history sample taken across the outline leaves 0.01 to 0.04. */
+	assert (worst < 0.01);
+	puts ("PASS: a figure passed at a changing pace leaves none of itself on the wall it uncovers");
+}
+
 typedef struct
 {
 	float current_to_previous[16], jitter[2];
 	int32_t render_size[2], viewport[4];
 	uint32_t previous_valid;
+	float attached_depth;
 } motion_push_t;
-_Static_assert (sizeof (motion_push_t) == 100, "KRU camera motion push constants");
+_Static_assert (sizeof (motion_push_t) == 104, "KRU camera motion push constants");
 
 typedef struct
 {
 	motion_push_t camera;
 	uint32_t object_count, first_dynamic_token;
 } object_motion_push_t;
-_Static_assert (sizeof (object_motion_push_t) == 108, "KRU object motion push constants");
+_Static_assert (sizeof (object_motion_push_t) == 112, "KRU object motion push constants");
 
 
 static void check_clamped_tile (const char *splat, const char *resolve)
@@ -707,14 +1004,40 @@ static void check_clamped_tile (const char *splat, const char *resolve)
 		scene.depth[y * WIDTH + 1] = 4;
 
 	upload_frame (&f, &scene);
+
+	/* History shows the near surface everywhere, in red. Only a pixel that
+	 * knows of the near column beside it may take that history. */
+	static uint16_t color[TEST_WIDTH * TEST_HEIGHT][4], stats[TEST_WIDTH * TEST_HEIGHT][4];
+	static float geometry[TEST_WIDTH * TEST_HEIGHT][4];
+	for (int at = 0; at < TEST_WIDTH * TEST_HEIGHT; ++at)
+	{
+		color[at][0] = half_of (1);
+		stats[at][0] = half_of (4);
+		stats[at][3] = half_of (1);
+		geometry[at][0] = 4;
+	}
+	upload_image (&f.image[OLD_COLOR], color, sizeof (color));
+	upload_image (&f.image[OLD_STATS], stats, sizeof (stats));
+	upload_image (&f.image[OLD_GEOMETRY], geometry, sizeof (geometry));
+	f.parameters.use_history = 1;
 	run_frame (&f, true);
-	float geometry[TEST_WIDTH * TEST_HEIGHT][4];
+	read_image (&f.image[NEXT_COLOR], color, sizeof (color));
 	read_image (&f.image[NEXT_GEOMETRY], geometry, sizeof (geometry));
 
 	/* Every lane in the leftmost tile maps past the edge. The clamped
-	 * center still uses column 1 for nearest-depth dilation. */
+	 * center still reads column 1, its halo, for the nearest depth. */
 	for (int x = 0; x < 8; ++x)
-		check_close (geometry[2 * TEST_WIDTH + x][0], 4, 0.0, "clamped workgroup halo");
+	{
+		check_close (geometry[2 * TEST_WIDTH + x][0], 4, 0.0, "a pixel that takes the near surface's history is recorded as that surface");
+		if (!(read_half (color[2 * TEST_WIDTH + x][0]) > 0.9f))
+		{
+			fprintf (stderr, "clamped workgroup halo: red %.4f at x=%d\n", read_half (color[2 * TEST_WIDTH + x][0]), x);
+			exit (1);
+		}
+	}
+	/* Far from the near column the same history is in front, and is refused. */
+	check_close (read_half (color[2 * TEST_WIDTH + TEST_WIDTH - 1][0]), 0.25, 0.001, "nearer history away from the near column");
+	check_close (geometry[2 * TEST_WIDTH + TEST_WIDTH - 1][0], 32, 0.0, "a pixel away from the near column is recorded as the far wall");
 	free_fixture (&f);
 	puts ("PASS: a tile beyond the render edge keeps the clamped center's halo");
 }
@@ -727,7 +1050,7 @@ typedef struct
 _Static_assert (sizeof (object_motion_t) == 80, "KRU object motion storage record");
 
 static void run_motion (VkPipeline pipeline, VkPipelineLayout layout, VkDescriptorSet set,
-	const object_motion_push_t *parameters, const test_image_t *motion, uint16_t coordinates[WIDTH * HEIGHT][2])
+	const object_motion_push_t *parameters, const test_image_t *motion, uint16_t coordinates[WIDTH * HEIGHT][4])
 {
 	VkCommandBuffer command = begin ();
 	vkCmdBindPipeline (command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
@@ -742,7 +1065,7 @@ static void check_camera_motion (const char *path, const char *objects_path)
 {
 	test_image_t depth = make_image (WIDTH, HEIGHT, VK_FORMAT_R32_SFLOAT,
 		VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-	test_image_t motion = make_image (WIDTH, HEIGHT, VK_FORMAT_R16G16_SFLOAT,
+	test_image_t motion = make_image (WIDTH, HEIGHT, VK_FORMAT_R16G16B16A16_SFLOAT,
 		VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
 	test_image_t receiver_id = make_image (WIDTH, HEIGHT, VK_FORMAT_R32G32_UINT,
 		VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
@@ -755,6 +1078,8 @@ static void check_camera_motion (const char *path, const char *objects_path)
 	for (int i = 0; i < WIDTH * HEIGHT; ++i)
 		reversed_z[i] = 0.5f;
 	reversed_z[3 * WIDTH + 4] = 0; /* sky: translation cannot move a direction */
+	const int view_model = 4 * WIDTH + 2;
+	reversed_z[view_model] = 0.75f; /* drawn in the view model's depth range */
 	upload_image (&depth, reversed_z, sizeof (reversed_z));
 
 	const VkDescriptorSetLayoutBinding bindings[] = {
@@ -804,7 +1129,7 @@ static void check_camera_motion (const char *path, const char *objects_path)
 	VkPipeline object_pipeline = test_pipeline (layout, objects_path);
 	object_motion_push_t parameters = {
 		.camera = {.jitter = {0.25f, -0.125f}, .render_size = {WIDTH, HEIGHT},
-			.viewport = {1, 1, WIDTH - 2, HEIGHT - 2}, .previous_valid = 1},
+			.viewport = {1, 1, WIDTH - 2, HEIGHT - 2}, .previous_valid = 1, .attached_depth = 0.7f},
 		.object_count = 3, .first_dynamic_token = 128};
 	motion_push_t *camera = &parameters.camera;
 	for (int i = 0; i < 4; ++i)
@@ -815,18 +1140,21 @@ static void check_camera_motion (const char *path, const char *objects_path)
 	camera->current_to_previous[13] = -2.0f * camera->jitter[1] / camera->viewport[3];
 	camera->current_to_previous[8] = 6.0f / camera->viewport[2];
 	camera->current_to_previous[9] = -4.0f / camera->viewport[3];
-	uint16_t coordinates[WIDTH * HEIGHT][2];
+	uint16_t coordinates[WIDTH * HEIGHT][4];
 	run_motion (pipeline, layout, set, &parameters, &motion, coordinates);
 	for (int y = 0; y < HEIGHT; ++y)
 		for (int x = 0; x < WIDTH; ++x)
 		{
 			const bool viewport = x >= 1 && y >= 1 && x < WIDTH - 1 && y < HEIGHT - 1;
 			const int at = y * WIDTH + x;
-			const float factor = reversed_z[at];
+			/* What turns with the view has not moved on the screen. */
+			const float factor = at == view_model ? 0 : reversed_z[at];
 			check_close (read_half (coordinates[at][0]), viewport ? 3 * factor : 65504, 0.001, "camera motion X");
 			check_close (read_half (coordinates[at][1]), viewport ? -2 * factor : 65504, 0.001, "camera motion Y");
+			check_close (read_half (coordinates[at][2]), 0, 0.0, "the still world has no motion of its own, X");
+			check_close (read_half (coordinates[at][3]), 0, 0.0, "the still world has no motion of its own, Y");
 		}
-	puts ("PASS: camera matrix viewport offset, jitter cancellation, depth translation and sky");
+	puts ("PASS: camera matrix viewport offset, jitter cancellation, depth translation, sky and the view model");
 
 	uint32_t ids[WIDTH * HEIGHT][2];
 	float captured_depth[WIDTH * HEIGHT];
@@ -837,7 +1165,8 @@ static void check_camera_motion (const char *path, const char *objects_path)
 		ids[at][1] = 2;
 	}
 	const int rigid = 2 * WIDTH + 2, wrong_depth = 2 * WIDTH + 3, unsupported = 2 * WIDTH + 4, missing = 2 * WIDTH + 5;
-	ids[rigid][0] = ids[wrong_depth][0] = 135;
+	const int turning = 3 * WIDTH + 2; /* the same rigid object, seen by a camera that also moved */
+	ids[rigid][0] = ids[wrong_depth][0] = ids[turning][0] = 135;
 	captured_depth[wrong_depth] = 0.25f; /* a nearer surface has replaced this receiver */
 	ids[unsupported][0] = 141;
 	ids[missing][0] = 0;
@@ -860,12 +1189,28 @@ static void check_camera_motion (const char *path, const char *objects_path)
 			const int at = y * WIDTH + x;
 			const bool inside = x >= 1 && y >= 1 && x < WIDTH - 1 && y < HEIGHT - 1;
 			const bool reject = !inside || at == wrong_depth || at == unsupported || at == missing;
-			const double expected_x = reject ? 65504 : at == rigid ? 1.5 : 0.0;
-			const double expected_y = reject ? 65504 : at == rigid ? -1.0 : 0.0;
+			const bool moved = at == rigid || at == turning;
+			const double expected_x = reject ? 65504 : moved ? 1.5 : 0.0;
+			const double expected_y = reject ? 65504 : moved ? -1.0 : 0.0;
 			check_close (read_half (coordinates[at][0]), expected_x, 0.001, "guarded object and stationary motion X");
 			check_close (read_half (coordinates[at][1]), expected_y, 0.001, "guarded object and stationary motion Y");
+			/* With the camera still, all of an object's motion is its own. */
+			check_close (read_half (coordinates[at][2]), !reject && moved ? 1.5 : 0.0, 0.001, "own motion X, camera still");
+			check_close (read_half (coordinates[at][3]), !reject && moved ? -1.0 : 0.0, 0.001, "own motion Y, camera still");
 		}
 	puts ("PASS: rigid token motion, nearer unmatched depth, unsupported and missing tokens, stationary world");
+
+	/* The camera moves too, by half of what the object's record says: the
+	 * other half is the object's own, and only that half is extrapolated. */
+	camera->previous_valid = 1;
+	camera->current_to_previous[8] *= 0.5f;
+	camera->current_to_previous[9] *= 0.5f;
+	run_motion (object_pipeline, layout, set, &parameters, &motion, coordinates);
+	check_close (read_half (coordinates[turning][0]), 1.5, 0.001, "object motion X, camera moving");
+	check_close (read_half (coordinates[turning][1]), -1.0, 0.001, "object motion Y, camera moving");
+	check_close (read_half (coordinates[turning][2]), 0.75, 0.001, "own motion X, camera moving");
+	check_close (read_half (coordinates[turning][3]), -0.5, 0.001, "own motion Y, camera moving");
+	puts ("PASS: an object's own motion is what its record adds to the camera's");
 
 	vkDestroyPipeline (dev, object_pipeline, NULL);
 	vkDestroyPipeline (dev, pipeline, NULL);
@@ -896,7 +1241,9 @@ int main (int argc, char **argv)
 	free_fixture (&one_to_one);
 	fixture_t upscale = make_fixture (OUT_WIDTH, OUT_HEIGHT, argv[1], argv[2]);
 	check_motion (&upscale);
+	check_edge_motion (&upscale);
 	check_splat (&upscale);
+	check_camera_splat (&upscale);
 	check_disocclusion (&upscale);
 	check_jitter (&upscale);
 	free_fixture (&upscale);
@@ -904,6 +1251,8 @@ int main (int argc, char **argv)
 	check_fractional (&fractional);
 	free_fixture (&fractional);
 	check_clamped_tile (argv[1], argv[2]);
+	check_turning (argv[1], argv[2]);
+	check_strafe (argv[1], argv[2]);
 	vkDestroySampler (dev, sampler, NULL);
 	vkDestroyCommandPool (dev, pool, NULL);
 	vkDestroyDevice (dev, NULL);

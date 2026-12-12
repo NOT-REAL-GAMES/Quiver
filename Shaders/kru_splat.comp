@@ -21,8 +21,9 @@ void main ()
 	if (!(geometry.w > 0.2) || !(geometry.x > 0.0) || !KruFinite (geometry.x) || !KruFinite (geometry.yz))
 		return;
 
-	const vec2 position = vec2 (source) + 0.5 + geometry.yz;
-	if (any (lessThan (position, vec2 (0.0))) || any (greaterThanEqual (position, vec2 (kru.output_size))))
+	vec2 position;
+	if (!KruForward (vec2 (source) + 0.5, geometry, position) ||
+		any (lessThan (position, vec2 (0.0))) || any (greaterThanEqual (position, vec2 (kru.output_size))))
 		return;
 
 	const ivec2 target = ivec2 (floor (position));

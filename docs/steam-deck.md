@@ -35,6 +35,16 @@ before the HUD is drawn. With the Radiance
 receiver active, KRU uses tracked rigid-object motion and discards history
 where depth or object motion cannot verify the surface.
 
+KRU follows the camera exactly from one frame to the next, so a turn that
+speeds up or slows down leaves no copy of an edge behind it. A surface thinner
+than one render pixel, such as a wire, keeps its history for the few frames in
+which no sample lands on it; a wider surface that is no longer where it was
+does not. Beside a nearer surface, each output pixel follows whichever surface
+its history shows there, and is remembered as that surface. A wall that a
+figure has just uncovered is filled from the wall's own samples only, so
+walking past a figure leaves none of it on the wall behind. The view model
+stays with the view, not with the world behind it.
+
 KRU needs single-sample depth (`vid_fsaa 0`), `r_tent 0`, and Vulkan
 buffer atomics on 64-bit shader integers. When KRU is unavailable for the
 current video mode, the game uses the smooth filter. The smooth filter is

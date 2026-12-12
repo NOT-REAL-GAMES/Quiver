@@ -5,12 +5,17 @@ typedef struct
 {
 	float inverse_view_projection[16];
 	float previous_view_projection[16];
+	float previous_to_current[16]; /* unjittered clip space; identity without a previous frame */
 	float jitter[2];
 	int32_t viewport[4];
 	float near_plane;
 	qboolean previous_valid;
 	qboolean stationary;
 } kru_camera_t;
+
+/* The view model is drawn into this part of the depth range, in front of the
+ * world. KRU keeps what is there with the view, not with the world. */
+#define R_VIEWMODEL_MIN_DEPTH 0.7f
 
 #define R_KRU_MAX_OBJECT_MOTIONS 8192u
 typedef struct

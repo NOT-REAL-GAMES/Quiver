@@ -2,7 +2,9 @@
 
 layout (local_size_x = 8, local_size_y = 8) in;
 layout (set = 0, binding = 0) uniform sampler2D scene_depth;
-layout (set = 0, binding = 1, rg16f) uniform writeonly image2D motion_output;
+// xy: offset to the previous frame, in render pixels. zw: the share of it
+// that is the surface's own motion, which is zero for the still world.
+layout (set = 0, binding = 1, rgba16f) uniform writeonly image2D motion_output;
 #if KRU_OBJECT_MOTION
 layout (set = 0, binding = 2) uniform usampler2D receiver_id;
 layout (set = 0, binding = 3) uniform sampler2D receiver_depth;
@@ -17,6 +19,7 @@ layout (push_constant) uniform KruMotionParameters
 	ivec2 render_size;
 	ivec4 viewport;
 	uint  previous_valid; // 0: no history, 1: moving camera, 2: stationary camera
+	float attached_depth; // reversed Z at and above which a surface rides with the view; 0 for none
 #if KRU_OBJECT_MOTION
 	uint  object_count;
 	uint  first_dynamic_token;
@@ -52,13 +55,13 @@ vec2 KruProjectMotion (mat4 transform, float depth, vec2 sample_position, vec2 e
 	return all (lessThan (abs (offset), vec2 (32768.0))) ? offset : no_history;
 }
 
-vec2 KruPixelMotion (ivec2 pixel, vec2 sample_position, vec2 extent)
+vec4 KruPixelMotion (ivec2 pixel, vec2 sample_position, vec2 extent)
 {
-	if (motion.previous_valid == 0u) return vec2 (0.0);
-#if !KRU_OBJECT_MOTION
-	if (motion.previous_valid == 2u) return vec2 (0.0);
-#endif
+	if (motion.previous_valid == 0u) return vec4 (0.0);
 	const float depth = texelFetch (scene_depth, pixel, 0).r;
+	/* The view model is drawn in its own depth range and turns with the
+	 * camera. Its depth says nothing about where it was on the screen. */
+	const bool still = motion.previous_valid == 2u || (motion.attached_depth > 0.0 && depth >= motion.attached_depth);
 #if KRU_OBJECT_MOTION
 	if (depth > 0.0)
 	{
@@ -66,16 +69,19 @@ vec2 KruPixelMotion (ivec2 pixel, vec2 sample_position, vec2 extent)
 		const float captured = texelFetch (receiver_depth, pixel, 0).r;
 		/* Small differences in bias and raster interpolation are allowed. A
 		 * missing receiver or a different surface cannot vouch for history. */
-		if (token == 0u || !(abs (depth - captured) <= max (1e-6, depth * 0.001))) return no_history;
+		if (token == 0u || !(abs (depth - captured) <= max (1e-6, depth * 0.001))) return vec4 (no_history, 0.0, 0.0);
 		if (token >= motion.first_dynamic_token)
 		{
 			const uint object = KruObjectIndex (token);
-			return object == motion.object_count ? no_history : KruProjectMotion (objects[object].current_to_previous, captured, sample_position, extent);
+			if (object == motion.object_count) return vec4 (no_history, 0.0, 0.0);
+			const vec2 total = KruProjectMotion (objects[object].current_to_previous, captured, sample_position, extent);
+			const vec2 camera = still ? vec2 (0.0) : KruProjectMotion (motion.current_to_previous, depth, sample_position, extent);
+			return vec4 (total, total == no_history || camera == no_history ? vec2 (0.0) : total - camera);
 		}
 	}
-	if (motion.previous_valid == 2u) return vec2 (0.0);
 #endif
-	return KruProjectMotion (motion.current_to_previous, depth, sample_position, extent);
+	if (still) return vec4 (0.0);
+	return vec4 (KruProjectMotion (motion.current_to_previous, depth, sample_position, extent), 0.0, 0.0);
 }
 
 void main ()
@@ -84,8 +90,8 @@ void main ()
 	if (any (greaterThanEqual (pixel, motion.render_size))) return;
 
 	const ivec2 local_pixel = pixel - motion.viewport.xy;
-	vec2 velocity = no_history;
+	vec4 velocity = vec4 (no_history, 0.0, 0.0);
 	if (all (greaterThanEqual (local_pixel, ivec2 (0))) && all (lessThan (local_pixel, motion.viewport.zw)))
 		velocity = KruPixelMotion (pixel, vec2 (local_pixel) + 0.5, vec2 (motion.viewport.zw));
-	imageStore (motion_output, pixel, vec4 (velocity, 0.0, 0.0));
+	imageStore (motion_output, pixel, velocity);
 }

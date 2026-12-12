@@ -16,7 +16,10 @@ layout (push_constant) uniform KruParameters
 	uint  use_history;
 	uint  flags;
 	vec2  depth_params;
-	vec2  unused;
+	float attached_depth; // reversed Z at and above which a surface rides with the view; 0 for none
+	float unused;
+	vec4  viewport; // the scene's rectangle, in output pixels
+	mat4  previous_to_current; // unjittered clip space, last frame to this one
 }
 kru;
 
@@ -49,6 +52,23 @@ float KruDecodeDepth (float depth)
 		return depth;
 	// Quiver's reversed infinite perspective stores near / view depth.
 	return min (kru.depth_params.x / max (depth, 1.0e-8), kru.depth_params.y);
+}
+
+// Where the surface under a history pixel is in this frame. The stored depth
+// gives the camera's share exactly, so a change of turning speed does not move
+// the prediction. Only the surface's own motion, geometry.yz, is assumed to
+// continue as it was.
+bool KruForward (vec2 position, vec4 geometry, out vec2 moved)
+{
+	moved = position + geometry.yz;
+	const float depth = kru.depth_params.x / max (geometry.x, 1.0e-8);
+	if (kru.attached_depth > 0.0 && depth >= kru.attached_depth)
+		return KruFinite (moved);
+	const vec4 clip = kru.previous_to_current * vec4 (2.0 * (position - kru.viewport.xy) / kru.viewport.zw - 1.0, depth, 1.0);
+	if (!(clip.w > 0.0))
+		return false;
+	moved = (clip.xy / clip.w * 0.5 + 0.5) * kru.viewport.zw + kru.viewport.xy + geometry.yz;
+	return KruFinite (moved);
 }
 
 #endif

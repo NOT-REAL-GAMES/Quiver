@@ -18,7 +18,9 @@ typedef struct
 	float jitter[2];
 	uint32_t use_history, flags;
 	float near_plane, far_plane;
-	float unused[2];
+	float attached_depth, unused;
+	float viewport[4];
+	float previous_to_current[16];
 } kru_constants_t;
 
 typedef struct
@@ -27,6 +29,7 @@ typedef struct
 	float jitter[2];
 	int32_t render_size[2], viewport[4];
 	uint32_t previous_valid;
+	float attached_depth;
 } kru_motion_constants_t;
 
 typedef struct
@@ -35,8 +38,9 @@ typedef struct
 	uint32_t object_count, first_dynamic_token;
 } kru_object_constants_t;
 
-_Static_assert (sizeof (kru_constants_t) == 48 && sizeof (kru_motion_constants_t) == 100 &&
-	sizeof (kru_object_constants_t) == 108, "KRU push constant layouts");
+/* 128 bytes is the push constant size every Vulkan device has. */
+_Static_assert (sizeof (kru_constants_t) == 128 && offsetof (kru_constants_t, previous_to_current) == 64 &&
+	sizeof (kru_motion_constants_t) == 104 && sizeof (kru_object_constants_t) == 112, "KRU push constant layouts");
 
 static struct
 {
@@ -331,7 +335,7 @@ qboolean R_KRU_Create (VkImageView scene, VkImage depth, VkImageView depth_view,
 	sampler.magFilter = sampler.minFilter = VK_FILTER_LINEAR;
 	if (vkCreateSampler (device, &sampler, NULL, &kru.linear) != VK_SUCCESS) goto fail;
 
-	if (!R_KRU_CreateImage (&kru.motion, VK_FORMAT_R16G16_SFLOAT, render_width, render_height, "KRU motion vectors")) goto fail;
+	if (!R_KRU_CreateImage (&kru.motion, VK_FORMAT_R16G16B16A16_SFLOAT, render_width, render_height, "KRU motion vectors")) goto fail;
 	for (int bank = 0; bank < 2; ++bank)
 	{
 		if (!R_KRU_CreateImage (&kru.history[bank][KRU_COLOR], VK_FORMAT_R16G16B16A16_SFLOAT, width, height, "KRU color history") ||
@@ -464,16 +468,22 @@ void R_KRU_Record (cb_context_t *cbx, VkImage scene, uint32_t frame, qboolean al
 		VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
 		VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 0, NULL, countof (input), input);
 
-	kru_motion_constants_t motion = {.render_size = {kru.render_width, kru.render_height}};
+	kru_motion_constants_t motion = {.render_size = {kru.render_width, kru.render_height}, .attached_depth = R_VIEWMODEL_MIN_DEPTH};
 	kru_constants_t constants = {
 		.render_size = {kru.render_width, kru.render_height}, .output_size = {kru.width, kru.height},
 		.use_history = use_history, .near_plane = 4.0f, .far_plane = q_max (gl_farclip.value, 256.0f),
+		.attached_depth = R_VIEWMODEL_MIN_DEPTH, .viewport = {0.0f, 0.0f, (float)kru.width, (float)kru.height},
+		.previous_to_current = {[0] = 1.0f, [5] = 1.0f, [10] = 1.0f, [15] = 1.0f},
 	};
 	if (camera)
 	{
+		const float scale[2] = {(float)kru.width / (float)kru.render_width, (float)kru.height / (float)kru.render_height};
 		memcpy (motion.viewport, camera->viewport, sizeof (motion.viewport));
 		memcpy (motion.jitter, camera->jitter, sizeof (motion.jitter));
 		memcpy (constants.jitter, camera->jitter, sizeof (constants.jitter));
+		memcpy (constants.previous_to_current, camera->previous_to_current, sizeof (constants.previous_to_current));
+		for (int i = 0; i < 4; ++i)
+			constants.viewport[i] = (float)camera->viewport[i] * scale[i % 2];
 		constants.near_plane = camera->near_plane;
 	}
 	if (use_history)
