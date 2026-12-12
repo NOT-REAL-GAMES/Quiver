@@ -63,4 +63,8 @@ float UIFont_TextWidth (const ui_font_t *font, const char *text, size_t length, 
 size_t
 UIFont_Layout (const ui_font_t *font, const char *text, size_t length, float size, float x, float y, const float *clip, ui_font_quad_t *quads, size_t capacity);
 
+/* As above, with glyphs centered in equal-width cells. No pair kerning. */
+size_t UIFont_LayoutCode (const ui_font_t *font, const char *text, size_t length, float size, float cell, float x, float y, const float *clip,
+	ui_font_quad_t *quads, size_t capacity);
+
 #endif

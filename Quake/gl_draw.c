@@ -1494,34 +1494,67 @@ float Draw_UITextWidth (const char *text, size_t length, float size)
 	return (float)glyphs * CHARACTER_SIZE * Draw_UIFallbackScale (size);
 }
 
-void Draw_UIText (cb_context_t *cbx, float x, float y, float size, const char *text, const float *clip, float r, float g, float b, float a)
+static void Draw_UIFallbackLine (cb_context_t *cbx, float x, float y, float size, float cell, const char *text, const float *clip)
 {
-	if (!text || !*text || !(size > 0))
+	const float line = CHARACTER_SIZE * Draw_UIFallbackScale (size);
+	const float advance = cell > 0 ? cell : line, width = q_min (line, advance);
+	x += (advance - width) * 0.5f;
+	y += (line - width) * 0.5f;
+	if (clip && (y < clip[1] || y + width > clip[1] + clip[3]))
 		return;
-	const size_t length = strlen (text);
-	if (!ui_font)
+
+	/* Keep whole conchars inside the clip, batching them like Draw_String. */
+	const unsigned char *p = (const unsigned char *)text;
+	while (*p)
 	{
-		/* Fixed-width conchars; a glyph is drawn only when it fits the clip. */
-		const float scale = Draw_UIFallbackScale (size), cell = CHARACTER_SIZE * scale;
-		GL_SetCanvasColor (r, g, b, a);
-		for (const unsigned char *p = (const unsigned char *)text; *p; x += cell)
+		char glyphs[UI_FONT_MAX_QUADS];
+		float positions[UI_FONT_MAX_QUADS];
+		size_t count = 0;
+		while (*p && count < UI_FONT_MAX_QUADS)
 		{
-			char glyph[2] = {(char)*p++, 0};
-			if ((unsigned char)glyph[0] >= 0x80)
+			unsigned char glyph = *p++;
+			if (glyph >= 0x80)
 			{
 				while ((*p & 0xc0) == 0x80)
 					++p;
-				glyph[0] = '?';
+				glyph = '?';
 			}
-			if (glyph[0] != ' ' && (!clip || (x >= clip[0] && x + cell <= clip[0] + clip[2] && y >= clip[1] && y + cell <= clip[1] + clip[3])))
-				Draw_String_Scaled (cbx, x, y, glyph, scale);
+			if (glyph != ' ' && (!clip || (x >= clip[0] && x + width <= clip[0] + clip[2])))
+			{
+				glyphs[count] = (char)glyph;
+				positions[count++] = x;
+			}
+			x += advance;
 		}
+		if (!count)
+			break;
+		VkBuffer buffer;
+		VkDeviceSize offset;
+		draw_pic_vertex_t *vertices = (draw_pic_vertex_t *)R_VertexAllocate (count * 6 * sizeof (*vertices), &buffer, &offset);
+		for (size_t i = 0; i < count; ++i)
+			Draw_FillCharacterQuadScaled (positions[i], y, width / CHARACTER_SIZE, glyphs[i], vertices + i * 6, 0);
+		vulkan_globals.vk_cmd_bind_vertex_buffers (cbx->cb, 0, 1, &buffer, &offset);
+		Draw_BindPicState (cbx, char_texture, canvas_color[3] * draw_opacity < 1.0f, Draw_GetTextFilter ());
+		vulkan_globals.vk_cmd_draw (cbx->cb, (uint32_t)(count * 6), 1, 0, 0);
+	}
+}
+
+static void Draw_UILine (cb_context_t *cbx, float x, float y, float size, float cell, const char *text, const float *clip, float r, float g, float b, float a)
+{
+	if (!text || !*text || !(size > 0))
+		return;
+	if (!ui_font)
+	{
+		GL_SetCanvasColor (r, g, b, a);
+		Draw_UIFallbackLine (cbx, x, y, size, cell, text, clip);
 		GL_SetCanvasColor (1, 1, 1, 1);
 		return;
 	}
 
+	const size_t length = strlen (text);
 	ui_font_quad_t quads[UI_FONT_MAX_QUADS];
-	size_t		   count = UIFont_Layout (ui_font, text, length, size, x, y, clip, quads, UI_FONT_MAX_QUADS);
+	size_t count = cell > 0 ? UIFont_LayoutCode (ui_font, text, length, size, cell, x, y, clip, quads, UI_FONT_MAX_QUADS)
+							: UIFont_Layout (ui_font, text, length, size, x, y, clip, quads, UI_FONT_MAX_QUADS);
 	if (!count)
 		return;
 	count = q_min (count, (size_t)UI_FONT_MAX_QUADS);
@@ -1559,6 +1592,17 @@ void Draw_UIText (cb_context_t *cbx, float x, float y, float size, const char *t
 		cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.basic_pipeline_layout.handle, 0, 1, &ui_font_texture->descriptor_set, 0, NULL);
 	vulkan_globals.vk_cmd_draw (cbx->cb, (uint32_t)(count * 6), 1, 0, 0);
 	R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 16 * sizeof (float), 4 * sizeof (float), no_fog);
+}
+
+void Draw_UIText (cb_context_t *cbx, float x, float y, float size, const char *text, const float *clip, float r, float g, float b, float a)
+{
+	Draw_UILine (cbx, x, y, size, 0, text, clip, r, g, b, a);
+}
+
+void Draw_UICode (cb_context_t *cbx, float x, float y, float size, float cell, const char *text, const float *clip, float r, float g, float b, float a)
+{
+	if (cell > 0 && isfinite (cell))
+		Draw_UILine (cbx, x, y, size, cell, text, clip, r, g, b, a);
 }
 
 /*

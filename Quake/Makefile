@@ -104,8 +104,8 @@ QCC_SRCS := qccmain.c qcc_pr_comp.c qcc_pr_lex.c packager.c decomp.c \
 	comprout.c hash.c qcc_cmdlib.c qcd_main.c qcctui.c
 QCC_SRCS := $(addprefix ../ThirdParty/fteqcc/,$(QCC_SRCS))
 
-quiverscript: ../Tools/quiverscript.c
-	$(CC) -std=c11 -O2 $< -o $@
+quiverscript: ../Tools/quiverscript.c editor_project.c editor_project.h quiverscript_builtins.h
+	$(CC) -std=c11 -O2 $< editor_project.c -o $@
 
 fteqcc: $(QCC_SRCS)
 	$(CC) -std=gnu17 -O2 -DNO_ZLIB -Wno-pointer-sign $(QCC_SRCS) -lm -o $@

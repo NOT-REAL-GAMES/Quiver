@@ -17,7 +17,8 @@ typedef enum
 	EDITOR_UI_PLAY,
 	EDITOR_UI_UNDO,
 	EDITOR_UI_REDO,
-	EDITOR_UI_SCREENSHOT
+	EDITOR_UI_SCREENSHOT,
+	EDITOR_UI_SCRIPTS
 } editor_ui_action_t;
 
 typedef enum

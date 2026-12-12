@@ -586,6 +586,11 @@ static qboolean EditorControls_CreateTools (void)
 	UI_SetDraw (controls.play, EditorControls_PlayDraw, NULL);
 	if (play) UI_SetAction (controls.play, EditorControls_RunAction, (void *)play);
 	EditorControls_ActionTooltip (controls.play, "map.play");
+	ui_control_t *scripts = UI_Add (controls.tools, UI_BUTTON, "Scripts");
+	if (!scripts) return false;
+	UI_SetRect (scripts, (ui_edges_t){0.5f, 0, 0.5f, 1}, (ui_edges_t){44, 4, 120, -4});
+	UI_SetAction (scripts, EditorControls_RunAction, (void *)EditorActions_Find ("view.scripts"));
+	EditorControls_ActionTooltip (scripts, "view.scripts");
 	return true;
 }
 /* What the node panels need of the editor. */

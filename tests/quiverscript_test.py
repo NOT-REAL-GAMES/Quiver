@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise script compilation through the actual bundled QuakeC compiler."""
 import pathlib
+import shutil
 import struct
 import subprocess
 import sys
@@ -14,9 +15,10 @@ fixture = pathlib.Path(sys.argv[4]).resolve()
 with tempfile.TemporaryDirectory(prefix='quiverscript-test-') as tmp:
     root = pathlib.Path(tmp)
     game = root / 'game'
-    def build(script):
-        return subprocess.run([compiler, 'build', '--script', script, '--game-dir', game,
-                               '--qcc', qcc, '--qc-source', sources],
+    def build(script=None, project=sources):
+        extra = ['--script', script] if script else []
+        return subprocess.run([compiler, 'build', *extra, '--game-dir', game,
+                               '--qcc', qcc, '--qc-source', project],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     result = build(fixture)
     assert result.returncode == 0, result.stdout
@@ -306,4 +308,62 @@ void quiver_ripple_tick(entity target, float tick_time) {
     result = build(broken)
     assert result.returncode != 0 and 'unsupported QuiverScript construct' in result.stdout, result.stdout
     assert (game / 'progs.dat').read_bytes() == progs
+
+    # Both modes consume the same ordered project. Matching basenames, nested
+    # paths, spaces, and a custom output must survive staging without touching
+    # the editable tree or letting a project choose the compiler's destination.
+    project = root / 'my project'
+    shutil.copytree(sources, project)
+    first, second = project / 'one/shared.qc', project / 'two/sub dir/shared.qc'
+    for path in (first, second):
+        path.parent.mkdir(parents=True)
+    first.write_text('void() project_first = { };\n')
+    second.write_text('void() project_second = { project_first(); };\n')
+    manifest = project / 'progs.src'
+    text = manifest.read_text().replace('../progs.dat', '// output\n../../outside.dat')
+    text += '\none/shared.qc\n"two/sub dir/shared.qc" // same basename\n'
+    manifest.write_text(text)
+    before = {p: p.read_bytes() for p in project.rglob('*') if p.is_file()}
+    result = build(project=project)
+    assert result.returncode == 0, result.stdout
+    pure = (game / 'progs.dat').read_bytes()
+    assert struct.unpack_from('<ii', pure) == (6, 5927)
+    assert b'project_first\0' in pure and b'project_second\0' in pure
+    assert b'quiver_ripple_tick\0' not in pure
+    extra = root / 'extra.qs'
+    extra.write_text('void from_script() { project_second(); }\n')
+    result = build(extra, project)
+    assert result.returncode == 0, result.stdout
+    combined = (game / 'progs.dat').read_bytes()
+    assert b'from_script\0' in combined and b'project_second\0' in combined
+    assert {p: p.read_bytes() for p in project.rglob('*') if p.is_file()} == before
+    assert not list(root.rglob('outside.dat'))
+
+    # Errors in project inputs identify the actual relative source. The last
+    # usable game stays installed even if a former input disappears.
+    second.write_text('void() project_second = {\n nonexistent_fn();\n};\n')
+    result = build(project=project)
+    assert result.returncode and 'two/sub dir/shared.qc' in result.stdout, result.stdout
+    assert (game / 'progs.dat').read_bytes() == combined
+    second.write_text('#include "../other.qc"\n')
+    result = build(project=project)
+    assert result.returncode and 'preprocessor' in result.stdout, result.stdout
+    second.unlink()
+    result = build(project=project)
+    assert result.returncode and 'two/sub dir/shared.qc' in result.stdout, result.stdout
+    manifest.write_text('progs.dat\n../outside.qc\n')
+    result = build(project=project)
+    assert result.returncode and 'progs.src:2:' in result.stdout, result.stdout
+    assert (game / 'progs.dat').read_bytes() == combined
+    # A link inside a project must not expose an external file to the editor.
+    if sys.platform != 'win32':
+        outside = root / 'external'
+        outside.mkdir()
+        (outside / 'helper.qc').write_text('void() external = { };\n')
+        (project / 'linked').symlink_to(outside, target_is_directory=True)
+        manifest.write_text('progs.dat\nlinked/helper.qc\n')
+        result = build(project=project)
+        assert result.returncode and 'no links' in result.stdout, result.stdout
+        assert (game / 'progs.dat').read_bytes() == combined
+    assert not list((game / 'quiverscript').glob('build-*'))
 print('PASS: QuiverScript transpilation, QuakeC compilation, diagnostics and atomic package')

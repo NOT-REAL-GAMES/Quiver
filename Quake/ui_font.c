@@ -162,10 +162,11 @@ typedef struct
 	size_t				 length, position;
 	uint32_t			 previous;
 	bool				 has_previous;
-	float				 pen; /* ems */
+	bool				 fixed;
+	float				 pen; /* ems for proportional text, columns for code */
 } walker_t;
 
-/* Advances to the next glyph. *pen_out receives its origin in ems. */
+/* Advances to the next glyph. *pen_out receives its origin. */
 static const ui_font_glyph_t *next_glyph (walker_t *w, float *pen_out)
 {
 	while (w->position < w->length)
@@ -176,6 +177,13 @@ static const ui_font_glyph_t *next_glyph (walker_t *w, float *pen_out)
 		const ui_font_glyph_t *glyph = find_glyph (w->font, codepoint);
 		if (!glyph)
 			glyph = w->font->fallback;
+		if (w->fixed)
+		{
+			*pen_out = w->pen++;
+			if (glyph)
+				return glyph;
+			continue; /* A missing glyph still occupies a column. */
+		}
 		if (!glyph)
 		{
 			w->has_previous = false;
@@ -203,8 +211,8 @@ float UIFont_TextWidth (const ui_font_t *font, const char *text, size_t length, 
 	return w.pen > 0 ? w.pen * size : 0;
 }
 
-size_t
-UIFont_Layout (const ui_font_t *font, const char *text, size_t length, float size, float x, float y, const float *clip, ui_font_quad_t *quads, size_t capacity)
+static size_t layout (const ui_font_t *font, const char *text, size_t length, float size, float cell, float x, float y, const float *clip,
+	ui_font_quad_t *quads, size_t capacity)
 {
 	if (!font || !text || !length || !(size > 0) || !isfinite (x) || !isfinite (y))
 		return 0;
@@ -220,7 +228,7 @@ UIFont_Layout (const ui_font_t *font, const char *text, size_t length, float siz
 		if (!(clip_x1 > clip_x0) || !(clip_y1 > clip_y0))
 			return 0;
 	}
-	walker_t			   w = {.font = font, .text = (const unsigned char *)text, .length = length};
+	walker_t			   w = {.font = font, .text = (const unsigned char *)text, .length = length, .fixed = cell > 0};
 	const ui_font_glyph_t *glyph;
 	float				   pen;
 	size_t				   count = 0;
@@ -233,6 +241,13 @@ UIFont_Layout (const ui_font_t *font, const char *text, size_t length, float siz
 			baseline - glyph->plane_bottom * size,		 glyph->atlas_left / m->atlas_width,	glyph->atlas_top / m->atlas_height,
 			glyph->atlas_right / m->atlas_width,		 glyph->atlas_bottom / m->atlas_height,
 		};
+		if (w.fixed)
+		{
+			/* Keep the baseline and fit wider glyphs horizontally. */
+			const float width = fminf (cell, (glyph->plane_right - glyph->plane_left) * size);
+			q.x0 = origin_x + pen * cell + (cell - width) * 0.5f;
+			q.x1 = q.x0 + width;
+		}
 		if (clip)
 		{
 			if (q.x1 <= clip_x0 || q.x0 >= clip_x1 || q.y1 <= clip_y0 || q.y0 >= clip_y1)
@@ -264,4 +279,18 @@ UIFont_Layout (const ui_font_t *font, const char *text, size_t length, float siz
 		++count;
 	}
 	return count;
+}
+
+size_t
+UIFont_Layout (const ui_font_t *font, const char *text, size_t length, float size, float x, float y, const float *clip, ui_font_quad_t *quads, size_t capacity)
+{
+	return layout (font, text, length, size, 0, x, y, clip, quads, capacity);
+}
+
+size_t UIFont_LayoutCode (const ui_font_t *font, const char *text, size_t length, float size, float cell, float x, float y, const float *clip,
+	ui_font_quad_t *quads, size_t capacity)
+{
+	if (!(cell > 0) || !isfinite (cell))
+		return 0;
+	return layout (font, text, length, size, cell, x, y, clip, quads, capacity);
 }

@@ -88,6 +88,8 @@ qboolean Draw_UIFontLoaded (void);
 float	Draw_UILineHeight (float size);
 float	Draw_UITextWidth (const char *text, size_t length, float size);
 void	Draw_UIText (cb_context_t *cbx, float x, float y, float size, const char *text, const float *clip, float r, float g, float b, float a);
+/* One line of editor text, tabs expanded. Each UTF-8 codepoint occupies one cell in pixels. */
+void	Draw_UICode (cb_context_t *cbx, float x, float y, float size, float cell, const char *text, const float *clip, float r, float g, float b, float a);
 /* A texture drawn in a rectangle of the interface, as large as fits without
  * changing its proportions and centred, trimmed to clip ({x, y, width,
  * height}, or NULL). */

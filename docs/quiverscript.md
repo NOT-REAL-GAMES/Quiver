@@ -1,18 +1,24 @@
 # QuiverScript
 
-QuiverScript is a small C-style scripting language that is transpiled to
-QuakeC and compiled together with bundled id1 1.01 game sources. Scripts run
-in the existing server QuakeC VM. The current language is an initial subset,
-not full C: it supports named functions, globals and locals, `float`, `bool`,
-`vector`, `string`, and `entity` values, assignment, arithmetic and comparison
-expressions, function calls, `if`/`else`, `while`, `for`, and `return`. Declare
+Press `F4` in the map editor to open the [Scripts workspace](script-editor.md).
+You can edit a map's world script, choose a QuakeC project and playtest
+unsaved changes with `F9`.
+
+QuiverScript is a small C-style language. Quiver translates the world
+script to QuakeC and compiles it after the selected project's sources.
+The default project is the bundled id1 1.01 game code. Scripts run in
+the server QuakeC VM.
+
+The language supports named functions, globals and locals, `float`, `bool`,
+`vector`, `string` and `entity` values, assignment, arithmetic and comparison
+expressions, function calls, `if`/`else`, `while`, `for` and `return`. Declare
 loop variables before a `for` loop. `bool` is represented by a QuakeC float.
 Vector members use QuakeC's `_x`, `_y`, `_z` spelling, such as `position_z`.
-`sin`, `sqrt`, and standard id1 QuakeC builtins such as `setorigin` are
-available. Arrays, structures, classes, and switch statements are not yet
-supported; [components](#components) are the way to keep a record for an
-entity. The FTEQCC compilation step checks expression and function types;
-its diagnostics point back to the `.qs` source.
+QuiverScript provides `sin` and `sqrt`. You can also call functions declared
+by the project, including `setorigin` in id1. Arrays, structures, classes
+and switch statements are unsupported. Use [components](#components)
+to keep a record for an entity. FTEQCC checks expression and function
+types and reports errors against the `.qs` source.
 
 For maps with a `_quiver_script` property, `void quiver_map_start()` is called
 once after a fresh map starts and `void quiver_map_tick(float tick_time)` runs
@@ -233,8 +239,12 @@ and those declared with a value.
 A normal Meson build produces `build/quiverscript`, `build/fteqcc`, a staged
 `build/id1-quakec` source directory, and `build/quiver_ripple/progs.dat`. GNU
 Make on Unix stages corresponding files beside `Quake/vkquake`. No Python is
-needed by the compiled script builder or at game runtime. To compile another
-script into a separate game package, pass absolute tool and source paths:
+needed by the compiled script builder or at game runtime.
+
+To build a standalone package, point `--qc-source` at the **directory**
+containing [`progs.src`](script-editor.md#project-format). A successful
+build replaces `progs.dat` in `--game-dir`. Choose a separate folder
+to keep your installed game code intact.
 
 ```sh
 build/quiverscript build --script "$PWD/Misc/scripts/ecs_ripple.qs" \
@@ -242,20 +252,21 @@ build/quiverscript build --script "$PWD/Misc/scripts/ecs_ripple.qs" \
   --qcc "$PWD/build/fteqcc" --qc-source "$PWD/build/id1-quakec"
 ```
 
-The game code is compiled with FTEQCC's optimisations off except four that
-leave fewer instructions to run and that FTEQCC itself has on by default
-(`-O0 -Ot -Oi -Op -Oa`): an assignment in one instruction instead of two,
-`if (!x)` in one, a float parameter passed as one float, and arithmetic on
-constants done by the compiler. The ones that strip names from the compiled
-file stay off, so error messages and `edict` listings read as before.
+Omit `--script INPUT.qs` to build QuakeC alone. With `--script`, Quiver
+appends the translated script to the staged file list and keeps a copy
+at `quiverscript/generated.qc` in the package. Reserve the project-root
+name `quiverscript_generated.qc` for this step. A failed translation or
+compile leaves the previous `progs.dat` intact. To inspect a translation
+without building a package, run `build/quiverscript transpile INPUT.qs OUTPUT.qc`.
 
-The generated `quiverscript/generated.qc` is retained in the package for
-inspection. A failed transpilation or QuakeC compile does not replace an
-existing `progs.dat`. To run the bundled demo from a standalone game directory,
-copy `build/quiver_ripple` into the directory holding your `id1` folder, then
-start vkQuake with `-game quiver_ripple +map ecs1024` (or `ecs32768` for the
-larger workload). This package is separate
-from and does not replace the active mod. Quake game assets remain required.
+FTEQCC uses `-O0 -Ot -Oi -Op -Oa` to optimise assignments, negated
+conditions, float arguments and constant expressions while preserving
+names for diagnostics and `edict` listings.
+
+To run the bundled demo, copy `build/quiver_ripple` into the directory
+holding your `id1` folder, then start vkQuake with
+`-game quiver_ripple +map ecs1024` (or `ecs32768` for the larger workload).
+Quake game assets remain required.
 
 FTEQCC is vendored from fte-team/fteqw commit
 `f09ac7cccd2d713ddf881d3f1324703082c2cfe4`; the id1 sources are from

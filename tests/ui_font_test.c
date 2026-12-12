@@ -116,11 +116,37 @@ static void layout (void)
 	UIFont_Free (font);
 }
 
+static void code_layout (void)
+{
+	ui_font_t *font = UIFont_Create (&metrics, glyphs, 5, kerning, 2);
+	ui_font_quad_t q[8];
+	const char run[] = "VA \xc3\xa9z";
+	assert (font);
+	assert (!UIFont_LayoutCode (font, run, strlen (run), 16, 0, 0, 0, NULL, q, 8));
+	assert (!UIFont_LayoutCode (font, run, strlen (run), 16, NAN, 0, 0, NULL, q, 8));
+	assert (UIFont_LayoutCode (font, run, strlen (run), 16, 10, 0, 0, NULL, q, 8) == 4);
+	/* V fits the column. A keeps its width and ignores VA kerning. */
+	assert (closef (q[0].x0, 0) && closef (q[0].x1, 10) && closef (q[0].y1, 12));
+	assert (closef (q[1].x0, 11) && closef (q[1].x1, 19) && closef (q[1].y1, 12));
+	/* Space, UTF-8 and an unknown glyph each consume one column. */
+	assert (closef (q[2].x0, 31) && closef (q[2].x1, 39));
+	assert (closef (q[3].x0, 43) && closef (q[3].x1, 47));
+	const float clip[] = {15, 0, 12, 20};
+	assert (UIFont_LayoutCode (font, run, strlen (run), 16, 10, 0, 0, clip, q, 8) == 1);
+	assert (closef (q[0].x0, 15) && closef (q[0].x1, 19) && closef (q[0].s0, 0.0625f));
+	UIFont_Free (font);
+	font = UIFont_Create (&metrics, glyphs, 2, kerning, 2);
+	assert (font && UIFont_LayoutCode (font, "VzA", 3, 16, 10, 0, 0, NULL, q, 8) == 2);
+	assert (closef (q[1].x0, 21)); /* No fallback available. */
+	UIFont_Free (font);
+}
+
 int main (void)
 {
 	creation ();
 	measuring ();
 	layout ();
+	code_layout ();
 	puts ("UI font tests passed");
 	return 0;
 }

@@ -7,6 +7,8 @@
 #include "editor_process.h"
 #include "editor_tools.h"
 #include "editor_ui.h"
+#include "editor_scripts.h"
+#include "editor_workspace.h"
 #include "editor_controls.h"
 #include "editor_model_preview.h"
 #include "editor_material_assets.h"
@@ -69,7 +71,8 @@ static struct
 	uint64_t revision, compiled_revision, building_revision;
 	uint64_t compiled_model_stamp; /* the placement model files the last build was made from */
 	char name[80], status[256], source_path[MAX_OSPATH], bsp_path[MAX_OSPATH], build_name[80];
-	char script_path[256], script_package[MAX_OSPATH], script_snapshot[MAX_OSPATH];
+	char script_path[256], script_package[MAX_OSPATH], script_snapshot[MAX_OSPATH], qc_snapshot[MAX_OSPATH];
+	qboolean scripted;
 	editor_process_t *process;
 	editor_process_t *play_process;
 	editor_build_stage_t build_stage;
@@ -138,6 +141,7 @@ static void Editor_FreeGeometry (void)
 
 static void Editor_Status (const char *message)
 {
+	EditorScripts_Status (message);
 	q_strlcpy (editor.status, message, sizeof (editor.status));
 	Con_Printf ("Editor: %s\n", editor.status);
 }
@@ -500,11 +504,11 @@ static editor_map_t *Editor_PointMap (void)
 }
 /* Script paths are relative to the active project. Avoid absolute paths,
  * traversal and command separators before handing a path to build tools. */
-static qboolean Editor_ValidScriptPath (const char *path)
+bool Workspace_ValidScriptPath (const char *path)
 {
 	if (!path || strlen (path) >= 256) return false;
 	if (!*path) return true;
-	if (*path == '/' || strstr (path, "..") || strstr (path, "//")) return false;
+	if (*path == '/' || strstr (path, "..") || strstr (path, "//") || !strncmp (path, "./", 2) || strstr (path, "/./")) return false;
 	for (const unsigned char *p = (const unsigned char *)path; *p; ++p)
 		if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
 			(*p >= '0' && *p <= '9') || *p == '_' || *p == '-' || *p == '.' || *p == '/')) return false;
@@ -520,7 +524,7 @@ static const char *Editor_WorldScript (void *ctx)
 static qboolean Editor_SetWorldScript (void *ctx, const char *path)
 {
 	(void)ctx;
-	if (!editor.has_map || !Editor_ValidScriptPath (path))
+	if (!editor.has_map || !Workspace_ValidScriptPath (path))
 	{ Editor_Status ("Script must be a project-relative .qs path"); return false; }
 	if (!strcmp (Editor_WorldScript (NULL), path)) return true;
 	if (editor.sector_mode)
@@ -1408,8 +1412,14 @@ static void Editor_ScriptOpen (void)
 	if (rel && *rel)
 	{
 		q_strlcpy (reg.path, rel, sizeof (reg.path));
-		if (!Editor_ValidScriptPath (rel))
+		if (!Workspace_ValidScriptPath (rel))
 			q_snprintf (reg.error, sizeof (reg.error), "the map's script is not a project-relative .qs path");
+		else if (EditorScripts_WorldText (rel))
+		{
+			const char *text = EditorScripts_WorldText (rel);
+			EditorScript_Parse (&reg, text, strlen (text));
+			q_strlcpy (reg.path, rel, sizeof (reg.path));
+		}
 		else
 		{
 			byte *data = COM_LoadFile (rel, NULL);
@@ -1429,6 +1439,10 @@ static void Editor_ScriptOpen (void)
 	EditorScript_Set (&reg);
 	if (reg.error[0]) Con_Printf ("Nodes: %s\n", reg.error);
 	else if (reg.count) Con_DPrintf ("Nodes: %d components in %s\n", reg.count, reg.path);
+}
+void Workspace_RefreshInspector (void)
+{
+	Editor_ScriptOpen ();
 }
 /* Reloads the script only when the map's path is no longer the one read. */
 static void Editor_ScriptRefresh (void)
@@ -1511,6 +1525,7 @@ static qboolean Editor_Save (const char *name, qboolean overwrite)
 }
 static void Editor_Enter (void)
 {
+	EditorScripts_EnterGame ();
 	editor.playtesting = false;
 	SvNodeSource_ClearOverride (); /* back in the editor, nothing keeps the playtest's nodes */
 	Key_ClearStates ();
@@ -1645,9 +1660,24 @@ static qboolean Editor_CopyFile (const char *source, const char *destination)
 	if (!ok) Sys_remove (destination);
 	return ok;
 }
+static qboolean Editor_SnapshotScripts (void)
+{
+	char error[512] = "";
+	if (q_snprintf (editor.script_package, sizeof (editor.script_package), "%s/%s", COM_GetWriteRoot (), editor.build_name) >= (int)sizeof (editor.script_package) ||
+		q_snprintf (editor.script_snapshot, sizeof (editor.script_snapshot), "%s/project.qs", editor.script_package) >= (int)sizeof (editor.script_snapshot) ||
+		q_snprintf (editor.qc_snapshot, sizeof (editor.qc_snapshot), "%s/sources", editor.script_package) >= (int)sizeof (editor.qc_snapshot))
+	{ Editor_Status ("Script build path is too long"); return false; }
+	if (Sys_FileType (editor.script_package) != FS_ENT_NONE)
+	{ Editor_Status ("Script playtest directory already exists"); return false; }
+	if (!Workspace_CreateDirectory (editor.script_package))
+	{ Editor_Status ("Could not create a private playtest folder"); return false; }
+	if (EditorScripts_Snapshot (editor.script_path, editor.script_snapshot, editor.qc_snapshot, error, sizeof (error))) return true;
+	Editor_Status (error);
+	return false;
+}
 static qboolean Editor_StartScriptBuild (void)
 {
-	char base[MAX_OSPATH], tool[MAX_OSPATH], qcc[MAX_OSPATH], qcsource[MAX_OSPATH], source[MAX_OSPATH], error[256] = "";
+	char base[MAX_OSPATH], tool[MAX_OSPATH], qcc[MAX_OSPATH], error[256] = "";
 	if (!EditorTools_GetSelfPath (host_parms->argv[0], base, sizeof (base))) return false;
 	char *slash = strrchr (base, '/');
 #ifdef _WIN32
@@ -1661,26 +1691,17 @@ static qboolean Editor_StartScriptBuild (void)
 	const char *suffix = "";
 #endif
 	if (q_snprintf (tool, sizeof (tool), "%squiverscript%s", base, suffix) >= (int)sizeof (tool) ||
-		q_snprintf (qcc, sizeof (qcc), "%sfteqcc%s", base, suffix) >= (int)sizeof (qcc) ||
-		q_snprintf (qcsource, sizeof (qcsource), "%sid1-quakec", base) >= (int)sizeof (qcsource) ||
-		q_snprintf (source, sizeof (source), "%s/%s", com_gamedir, editor.script_path) >= (int)sizeof (source) ||
-		q_snprintf (editor.script_package, sizeof (editor.script_package), "%s/%s", COM_GetWriteRoot (), editor.build_name) >= (int)sizeof (editor.script_package) ||
-		q_snprintf (editor.script_snapshot, sizeof (editor.script_snapshot), "%s/project.qs", editor.script_package) >= (int)sizeof (editor.script_snapshot))
+		q_snprintf (qcc, sizeof (qcc), "%sfteqcc%s", base, suffix) >= (int)sizeof (qcc))
 	{ Editor_Status ("Script build path is too long"); return false; }
-	if (Sys_FileType (tool) != FS_ENT_FILE || Sys_FileType (qcc) != FS_ENT_FILE || Sys_FileType (qcsource) != FS_ENT_DIRECTORY)
-	{ Editor_Status ("QuiverScript tools are missing beside the executable"); return false; }
-	if (Sys_FileType (editor.script_package) != FS_ENT_NONE)
-	{ Editor_Status ("Script playtest directory already exists"); return false; }
-	Sys_mkdir (editor.script_package);
-	if (!Editor_CopyFile (source, editor.script_snapshot))
-	{ Editor_Status ("Could not read world script in the current game directory"); return false; }
-	const char *args[] = {tool, "build", "--script", editor.script_snapshot, "--game-dir", editor.script_package,
-		"--qcc", qcc, "--qc-source", qcsource, NULL};
+	if (Sys_FileType (tool) != FS_ENT_FILE || Sys_FileType (qcc) != FS_ENT_FILE)
+	{ Editor_Status ("Script tools are missing beside the executable"); return false; }
+	const char *args[] = {tool, "build", "--game-dir", editor.script_package, "--qcc", qcc, "--qc-source", editor.qc_snapshot,
+		*editor.script_path ? "--script" : NULL, editor.script_snapshot, NULL};
 	editor.process = Editor_ProcessStart (args, error, sizeof (error));
 	if (!editor.process)
 	{ Editor_Status ("Could not start QuiverScript compiler"); if (*error) Con_Printf ("%s\n", error); return false; }
 	editor.build_stage = EDITOR_BUILD_SCRIPT;
-	Editor_Status ("Compiling world script...");
+	Editor_Status (*editor.script_path ? "Compiling QuakeC and QuiverScript..." : "Compiling QuakeC...");
 	return true;
 }
 /* The canonical game list uses semicolons as separators, not shell syntax.
@@ -1818,7 +1839,7 @@ static qboolean Editor_LaunchScriptPlaytest (void)
 static void Editor_LaunchPlaytest (void)
 {
 	if (!Editor_PlaytestOutputExists ()) { Editor_Status ("Compiled BSP is missing or incomplete"); return; }
-	if (*editor.script_path) { Editor_LaunchScriptPlaytest (); return; }
+	if (editor.scripted) { Editor_LaunchScriptPlaytest (); return; }
 	char command[128]; q_snprintf (command, sizeof (command), "map %s\n", editor.build_name);
 	/* The server has no file for the temporary name: it takes the nodes from
 	 * memory (sv_node_source.h) when that map starts. */
@@ -2240,19 +2261,17 @@ static void Editor_Play (void)
 {
 	if (editor.process) { Editor_Status ("A map compile is already running"); return; }
 	if (editor.play_process) { Editor_Status ("A scripted playtest is already running"); return; }
+	EditorScripts_DropSnapshot ();
 	const char *script = Editor_WorldScript (NULL);
-	if (!Editor_ValidScriptPath (script)) { Editor_Status ("World script must be a project-relative .qs path"); return; }
+	if (!Workspace_ValidScriptPath (script)) { Editor_Status ("World script must be a project-relative .qs path"); return; }
 	q_strlcpy (editor.script_path, script, sizeof (editor.script_path));
-	/* A script is an external file, so re-read and compile it for each playtest. */
-	const editor_map_t *points=Editor_PointMap();qboolean has_models=false;
-	if(points)for(size_t i=1;i<points->num_entities;++i)if(EditorMap_IsModel(points,i)){has_models=true;break;}
+	editor.scripted = *script || EditorScripts_HasProject ();
 	/* Model assets also carry compiled collision data: a model reload must
 	 * not launch a BSP holding geometry from a previous asset revision. Their
 	 * files are stamped, so an unchanged document that places models is
 	 * reused like one without them; it used to pay a whole compile on every
 	 * playtest. */
-	const uint64_t model_stamp = has_models ? Editor_ModelFilesStamp () : 0;
-	if (!*editor.script_path && editor.compiled_revision == editor.revision && editor.compiled_model_stamp == model_stamp &&
+	if (!editor.scripted && editor.compiled_revision == editor.revision && editor.compiled_model_stamp == Editor_ModelFilesStamp () &&
 		Editor_PlaytestOutputExists ()) { Editor_LaunchPlaytest (); return; }
 	Editor_RebuildModelBounds ();
 	char *data = NULL; size_t length = 0;
@@ -2273,7 +2292,7 @@ static void Editor_Play (void)
 	qboolean ok = Editor_CreateBuildPaths (data, length); free (data);
 	if (!ok) { Editor_DropBuildExtras ();
 		Editor_Status ("Could not create unique playtest files in maps directory"); return; }
-	if (!Editor_StartStage (EDITOR_BUILD_QBSP))
+	if ((editor.scripted && !Editor_SnapshotScripts ()) || !Editor_StartStage (EDITOR_BUILD_QBSP))
 	{
 		Sys_remove (editor.source_path); Sys_remove (editor.bsp_path);
 		Editor_DropBuildExtras ();
@@ -2289,6 +2308,7 @@ static void Editor_Action (void *ctx, editor_ui_action_t action)
 	{
 	case EDITOR_UI_SAVE: if (*editor.name) Editor_Save (editor.name, false); else Editor_Status ("Use editor_save <name> to save this map"); break;
 	case EDITOR_UI_PLAY: Editor_Play (); break;
+	case EDITOR_UI_SCRIPTS: EditorScripts_Show (); break;
 	case EDITOR_UI_UNDO: Editor_UndoRedo (false); break;
 	case EDITOR_UI_REDO: Editor_UndoRedo (true); break;
 	case EDITOR_UI_SCREENSHOT: Cbuf_AddText ("screenshot\n"); break;
@@ -2746,6 +2766,18 @@ static void Editor_Play_f (void)
 {
 	if (!editor.has_map) { Editor_Status ("No map is open"); return; }
 	Editor_Play ();
+}
+static void Editor_Scripts_f (void)
+{
+	if (EditorUI_IsActive ()) EditorScripts_Show ();
+	else Con_Printf ("Open a map in the editor first.\n");
+}
+static void Editor_QCProject_f (void)
+{
+	if (!EditorUI_IsActive () || Cmd_Argc () != 2) { Con_Printf ("editor_qc_project <progs.src path | new | bundled>\n"); return; }
+	const char *arg = Cmd_Argv (1);
+	Workspace_Project (!strcmp (arg, "bundled") ? "" : arg, !strcmp (arg, "new"));
+	Con_Printf ("Editor: %s\n", workspace.message);
 }
 static void Editor_Script_f (void)
 {
@@ -3243,6 +3275,8 @@ void Editor_Init (void)
 	Cmd_AddCommand ("editor_property", Editor_Property_f);
 	Cmd_AddCommand ("editor_model", Editor_Model_f); Cmd_AddCommand ("editor_character", Editor_Character_f);
 	Cmd_AddCommand ("editor_script", Editor_Script_f);
+	Cmd_AddCommand ("editor_scripts", Editor_Scripts_f);
+	Cmd_AddCommand ("editor_qc_project", Editor_QCProject_f);
 	Cmd_AddCommand ("editor_action", Editor_Action_f); Cmd_AddCommand ("editor_actions", Editor_Actions_f);
 	Cmd_AddCommand ("editor_menu", Editor_Menu_f);
 	Cmd_AddCommand ("editor_materials", Editor_Materials_f);
@@ -3308,12 +3342,13 @@ void Editor_Frame (void)
 {
 	EditorUI_SetScale (editor_ui_scale.value);
 	EditorMaterialAssets_BeginFrame ();
-	if (key_dest == key_game) EditorUI_Update ();
+	if (EditorUI_IsActive () && EditorScripts_Active ()) EditorScripts_Frame ();
+	else if (key_dest == key_game) EditorUI_Update ();
 	else EditorUI_CancelDrag ();
 	/* Model reload/preferences are processed before this main-thread step.
  * Reacquire exact headers here; the parallel GUI draw only reads them. */
 	EditorModelPreview_BeginFrame ();
-	if (EditorUI_IsActive ())
+	if (EditorUI_IsActive () && !EditorScripts_Active ())
 	{
 		const editor_map_t *points = editor.sector_mode ? &editor.sectors.entities : &editor.map;
 		for (size_t i = 1; i < points->num_entities; ++i)
@@ -3344,11 +3379,27 @@ void Editor_Frame (void)
 			Editor_Status (result == EDITOR_PROCESS_EXITED && !status ? "Scripted playtest ended" : "Scripted playtest failed; see console");
 		}
 	}
-	if (!editor.process) return;
+	if (!editor.process)
+	{
+		if (!editor.play_process) EditorScripts_DropSnapshot ();
+		return;
+	}
 	char output[4097], error[256] = ""; size_t size = 0; uint32_t exit_code = 0;
 	editor_process_status_t result = Editor_ProcessPoll (editor.process, output, sizeof (output) - 1, &size, &exit_code, error, sizeof (error));
-	if (size) { output[size] = 0; Con_Printf ("%s", output); }
+	if (size)
+	{
+		output[size] = 0; Con_Printf ("%s", output);
+		if (editor.build_stage == EDITOR_BUILD_SCRIPT) EditorScripts_Diagnostics (output);
+	}
 	if (result == EDITOR_PROCESS_RUNNING) return;
+	if (editor.build_stage == EDITOR_BUILD_SCRIPT)
+	{
+		EditorScripts_Diagnostics ("\n");
+		if (result == EDITOR_PROCESS_EXITED && !exit_code)
+			workspace.diagnostic[0] = 0;
+		else if (*workspace.diagnostic)
+			Con_Printf ("Editor: %s\n", workspace.diagnostic);
+	}
 	Editor_ProcessDestroy (editor.process); editor.process = NULL;
 	if (result == EDITOR_PROCESS_ERROR || exit_code != 0 || !Editor_PlaytestOutputExists ())
 	{
@@ -3362,11 +3413,11 @@ void Editor_Frame (void)
 	}
 	if (editor_playtest_times.value > 0)
 		Con_Printf ("playtest: %s %.2f s\n", editor.build_stage == EDITOR_BUILD_QBSP ? "qbsp" : editor.build_stage == EDITOR_BUILD_VIS ? "vis" : editor.build_stage == EDITOR_BUILD_LIGHT ? "light" : "script", Sys_DoubleTime () - editor_stage_start);
-	if (editor.building_revision != editor.revision)
+	if (editor.building_revision != editor.revision || (editor.scripted ? EditorScripts_Outdated (editor.build_stage == EDITOR_BUILD_SCRIPT) : EditorScripts_HasProject ()))
 	{
 		Sys_remove (editor.source_path); Sys_remove (editor.bsp_path);
 		Editor_DropBuildExtras ();
-		Editor_Status ("Map changed while compiling; play again to build the latest version"); return;
+		Editor_Status ("Map or script changed while compiling; press F9 to rebuild"); return;
 	}
 	if (editor.build_stage == EDITOR_BUILD_LIGHT)
 	{
@@ -3398,7 +3449,7 @@ void Editor_Frame (void)
 		}
 		Editor_DropBuildExtras ();
 	}
-	if (editor.build_stage == EDITOR_BUILD_LIGHT && *editor.script_path)
+	if (editor.build_stage == EDITOR_BUILD_LIGHT && editor.scripted)
 	{
 		if (!Editor_StartScriptBuild ()) { Sys_remove (editor.source_path); Sys_remove (editor.bsp_path); }
 		return;
@@ -3423,6 +3474,15 @@ void Editor_Frame (void)
 	editor.compiled_model_stamp = Editor_ModelFilesStamp ();
 	Editor_LaunchPlaytest ();
 }
+qboolean EditorScripts_CanSwitchGame (void)
+{
+	if (editor.process || editor.play_process)
+	{
+		Editor_Status ("Finish the current build or playtest before switching games");
+		return false;
+	}
+	return EditorScripts_CanLeave ();
+}
 void Editor_Shutdown (void)
 {
 	EditorModelPreview_Clear ();
@@ -3430,6 +3490,7 @@ void Editor_Shutdown (void)
 	if (editor.process) { Editor_ProcessCancel (editor.process); Editor_ProcessDestroy (editor.process); editor.process = NULL; }
 	if (editor.play_process) { Editor_ProcessCancel (editor.play_process); Editor_ProcessDestroy (editor.play_process); editor.play_process = NULL; }
 	EditorUI_SetActive (false); EditorUI_SetAdapter (NULL);
+	EditorScripts_Shutdown ();
 	EditorNodeUI_Shutdown ();
 	Editor_DropBuildExtras ();
 	free (editor_material_lookup.indices); memset (&editor_material_lookup, 0, sizeof (editor_material_lookup));

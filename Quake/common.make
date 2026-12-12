@@ -455,6 +455,11 @@ GLOBJS = \
 	ui_control.o \
 	ui_font.o \
 	ecs.o \
+	editor_document.o \
+	editor_project.o \
+	editor_completion.o \
+	editor_workspace.o \
+	editor_scripts.o \
 	editor_controls.o \
 	static_models.o \
 	static_models_collision.o \

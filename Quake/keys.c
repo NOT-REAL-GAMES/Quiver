@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "sv_dialogue.h"
 #include "arch_def.h"
 #include "editor_ui.h"
+#include "editor_scripts.h"
 #include "model_editor.h"
 #include "faceposer.h"
 #include "editor_controls.h"
@@ -1119,7 +1120,7 @@ void Key_EventWithKeycode (int key, qboolean down, int keycode)
 	{
 		if (keydown[key])
 		{
-			if (key_dest == key_game && !con_forcedup && !gamepad_navigation)
+			if (key_dest == key_game && !con_forcedup && !gamepad_navigation && !(EditorUI_IsActive () && EditorScripts_Active ()))
 				return; // ignore autorepeats in game mode
 		}
 	}
@@ -1145,6 +1146,12 @@ void Key_EventWithKeycode (int key, qboolean down, int keycode)
 		return;
 	}
 
+	if (key_dest == key_game && EditorUI_IsActive () && EditorScripts_Active ())
+	{
+		if (down && repeat && (key == K_F9 || key == K_F4)) return;
+		EditorScripts_Key (key, down, keydown[K_CTRL], keydown[K_SHIFT]);
+		return;
+	}
 	if (key == K_F9 && key_dest == key_game && EditorUI_IsActive () && EditorControls_BlocksEditor ())
 		return;
 	if (key == K_F9 && key_dest == key_game && Editor_ToggleKey (down && !repeat))
@@ -1350,6 +1357,11 @@ void Char_Event (int key)
 	}
 	if (EditorUI_IsActive () && key_dest == key_game)
 	{
+		if (EditorScripts_Active ())
+		{
+			if (key >= 32 && key <= 126) { char text[] = {(char)key, 0}; EditorScripts_Text (text); }
+			return;
+		}
 		if (key >= 32 && key <= 126 && EditorControls_WantsText ())
 		{
 			char text[2] = {(char)key, 0}; EditorControls_TextInput (text);
@@ -1415,7 +1427,7 @@ qboolean Key_TextEntry (void)
 	if (ModelEditor_IsActive () && key_dest == key_game)
 		return ModelEditor_WantsText ();
 	if (EditorUI_IsActive () && key_dest == key_game)
-		return EditorControls_WantsText ();
+		return EditorScripts_Active () || EditorControls_WantsText ();
 
 	switch (key_dest)
 	{

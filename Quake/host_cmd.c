@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "quakedef.h"
+#include "editor_scripts.h"
 #include "q_ctype.h"
 #include "sv_dialogue.h"
 #include "sv_carry.h"
@@ -55,6 +56,7 @@ Host_Quit_f
 */
 void Host_Quit_f (void)
 {
+	if (!EditorScripts_CanLeave ()) return;
 	if (key_dest != key_console && cls.state != ca_dedicated)
 	{
 		M_Menu_Quit_f ();
@@ -2456,6 +2458,7 @@ static void Host_Loadgame_f (void)
 			// pointer into the shared save buffer while executing them.
 			Mem_Free (start);
 			start = NULL;
+			if (!EditorScripts_CanSwitchGame ()) { SCR_EndLoadingPlaque (); return; }
 			COM_SwitchGame (paths);
 			Cbuf_Execute ();
 			if (key_dest == key_menu)

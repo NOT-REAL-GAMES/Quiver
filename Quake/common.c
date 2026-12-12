@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // common.c -- misc functions used in client and server
 
 #include "quakedef.h"
+#include "editor_scripts.h"
 #include "sys.h"
 
 #include "q_ctype.h"
@@ -3135,6 +3136,7 @@ void COM_SwitchGame (const char *paths)
 	LOC_Shutdown ();
 
 	COM_ResetGameDirectories (paths);
+	EditorScripts_EnterGame ();
 
 	// clear out and reload appropriate data
 	Sky_ClearAll ();
@@ -3211,6 +3213,7 @@ static void COM_Game_f (void)
 			}
 		}
 
+		if (q_strcasecmp (paths, COM_GetGameNames (true)) && !EditorScripts_CanSwitchGame ()) return;
 		COM_SwitchGame (paths);
 	}
 	else // Diplay the current gamedir

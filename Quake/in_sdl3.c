@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "in_sdl.h"
 #include "editor_ui.h"
+#include "editor_scripts.h"
 #include "model_editor.h"
 #include "faceposer.h"
 #include "editor_controls.h"
@@ -182,6 +183,11 @@ void IN_SendKeyEvents (void)
 					if (ModelEditor_WantsText ()) ModelEditor_TextInput (event.text.text);
 					break;
 				}
+				if (EditorUI_IsActive () && key_dest == key_game && EditorScripts_Active ())
+				{
+					EditorScripts_Text (event.text.text);
+					break;
+				}
 				if (EditorUI_IsActive () && key_dest == key_game && EditorControls_WantsText ())
 				{
 					EditorControls_TextInput (event.text.text);
@@ -301,6 +307,7 @@ void IN_SendKeyEvents (void)
 			break;
 
 		case SDL_EVENT_QUIT:
+			if (!EditorScripts_CanLeave ()) break;
 			CL_Disconnect ();
 			Sys_Quit ();
 			break;

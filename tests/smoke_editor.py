@@ -8,6 +8,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import struct
 import tempfile
@@ -26,11 +27,13 @@ bench.SHIM = r'''
 typedef bool poll_result;
 #define DOWN SDL_EVENT_KEY_DOWN
 #define UP SDL_EVENT_KEY_UP
+#define WHEEL SDL_EVENT_MOUSE_WHEEL
 #else
 #include <SDL2/SDL.h>
 typedef int poll_result;
 #define DOWN SDL_KEYDOWN
 #define UP SDL_KEYUP
+#define WHEEL SDL_MOUSEWHEEL
 #endif
 static int mouse_mode;
 #ifdef USE_SDL3
@@ -62,6 +65,11 @@ poll_result SDL_PollEvent(SDL_Event *event) {
         step = 1;
     }
     if (event && step) {
+        if (action == 'z') {
+            step = 0;
+            SDL_zero(*event); event->type = WHEEL; event->wheel.y = -1;
+            return 1;
+        }
         int sc, down;
         if (action == 'c' && step <= 4) {
             sc = (step == 1 || step == 4) ? SDL_SCANCODE_LSHIFT : SDL_SCANCODE_ESCAPE;
@@ -197,11 +205,17 @@ def main():
         if len(sources) < 2 or sources[0].read_bytes() == sources[1].read_bytes():
             raise RuntimeError('edited source did not change')
         if not args.qbsp:
-            # Move the player outside the sealed starter room. Bundled QBSP's
-            # -leaktest must reject it, retaining the in-memory document.
-            engine.cmd('editor_return')
+            # Ordinary F9 allows a leak and skips VIS. Explicitly request
+            # strict checking from the embedded worker for this failure case.
+            strict = work / 'strict-qbsp'
+            strict.write_text('#!/bin/sh\nexec ' + shlex.quote(str(args.binary)) +
+                              ' --quiver-map-tool qbsp -nopercent -leaktest "$@"\n')
+            strict.chmod(0o700)
+            engine.cmd(f'editor_qbsp "{strict}"\neditor_return')
             leak_start = len(engine.text())
-            os.write(engine.key, b'o')
+            # Zoom out around the inside point so the new spawn clears the
+            # starter sector's solid backing as well as its visible wall.
+            os.write(engine.key, b'zzzzo')
             engine.wait(lambda t: 'Player spawn placed' in t, leak_start)
             leak_start = inject('editor_play', b'c')
             engine.wait(lambda t: 'QBSP failed' in t, leak_start)

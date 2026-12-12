@@ -595,6 +595,11 @@ srcs = [
     'Quake/ui_font.c',
     'Quake/ecs.c',
     'Quake/editor_controls.c',
+    'Quake/editor_document.c',
+    'Quake/editor_project.c',
+    'Quake/editor_completion.c',
+    'Quake/editor_workspace.c',
+    'Quake/editor_scripts.c',
     'Quake/static_models.c',
     'Quake/texture_names.c',
     'Quake/static_models_collision.c',
@@ -1302,6 +1307,16 @@ test('Node markers in the editor\'s views', editor_node_markers_test)
 editor_node_fields_test = executable('editor_node_fields_test', ['tests/editor_node_fields_test.c', 'Quake/editor_node_fields.c', 'Quake/editor_node.c', 'Quake/editor_script.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('Node fields typed in the editor', editor_node_fields_test)
+foreach component : ['editor_document', 'editor_project']
+    script_test = executable(component + '_test',
+        ['tests/' + component + '_test.c', 'Quake/' + component + '.c'],
+        include_directories : 'Quake', c_args : cflags, override_options : ['b_ndebug=false'])
+    test(component, script_test, args : component == 'editor_project' ? [meson.project_source_root() / 'ThirdParty/id1-quakec'] : [])
+endforeach
+editor_completion_test = executable('editor_completion_test',
+    ['tests/editor_completion_test.c', 'Quake/editor_completion.c', 'Quake/editor_script.c', 'Quake/editor_node.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('editor_completion', editor_completion_test)
 editor_script_test = executable('editor_script_test', ['tests/editor_script_test.c', 'Quake/editor_script.c', 'Quake/editor_node.c', 'Quake/editor_node_fields.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('Script components in the node editor', editor_script_test)
@@ -1946,7 +1961,7 @@ endif
 # Native QuiverScript tools. FTEQCC is built from its pinned upstream sources;
 # the compiler is a separate program so the engine remains C-only and does not
 # gain a scripting or Python runtime dependency.
-quiverscript_tool = executable('quiverscript', 'Tools/quiverscript.c', install : true)
+quiverscript_tool = executable('quiverscript', ['Tools/quiverscript.c', 'Quake/editor_project.c'], install : true)
 fteqcc_src = [
     'qccmain.c', 'qcc_pr_comp.c', 'qcc_pr_lex.c', 'packager.c', 'decomp.c',
     'comprout.c', 'hash.c', 'qcc_cmdlib.c', 'qcd_main.c', 'qcctui.c',

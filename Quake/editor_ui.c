@@ -2052,6 +2052,7 @@ static editor_action_t editor_ui_actions[] = {
 	{"view.grid_larger", "Larger Grid", "View", {{']', 0}}, EditorUI_CanGrid, NULL, EditorUI_ActGrid, ARG (1)},
 	{"view.materials", "Show Materials in 3D", "View", {{0}}, EditorUI_IsSectorDocument, EditorUI_ShowsMaterials, EditorUI_ActShowMaterials, NULL},
 	{"view.inspector", "Properties Inspector", "View", {{'i', 0}}, NULL, EditorUI_InspectorOpen, EditorUI_ActInspector, NULL},
+	{"view.scripts", "Scripts", "View", {{K_F4, 0}}, NULL, NULL, EditorUI_ActSession, ARG (EDITOR_UI_SCRIPTS)},
 	{"view.screenshot", "Save Screenshot", "View", {{K_F12, 0}}, NULL, NULL, EditorUI_ActSession, ARG (EDITOR_UI_SCREENSHOT)},
 	{"tool.select", "Select Tool", "Tools", {{0, 0}}, EditorUI_IsSectorDocument, EditorUI_SelectToolActive, EditorUI_ActSelectTool, NULL},
 	{"tool.box", "Box Tool", "Tools", {{'b', 0}}, EditorUI_IsSectorDocument, EditorUI_BoxToolChecked, EditorUI_ActBoxTool, NULL},
@@ -2098,7 +2099,7 @@ static void EditorUI_RegisterActions (void)
 }
 static const char *EditorUI_KeyName (int key)
 {
-	return key == K_TAB ? "Tab" : key == K_DEL ? "Del" : key == K_F9 ? "F9" : key == K_F1 ? "F1" : key == K_F12 ? "F12" :
+	return key == K_TAB ? "Tab" : key == K_DEL ? "Del" : key == K_F9 ? "F9" : key == K_F1 ? "F1" : key == K_F4 ? "F4" : key == K_F12 ? "F12" :
 		key == K_PGUP ? "PgUp" : key == K_PGDN ? "PgDn" : NULL;
 }
 size_t EditorUI_FormatShortcut (const editor_action_t *action, int index, char *out, size_t size)

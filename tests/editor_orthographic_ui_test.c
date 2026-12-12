@@ -462,7 +462,7 @@ static void TestActionRegistry (void)
 		{"edit.reference", "", ""},
 		{"edit.nudge_forward", "PgUp", ""}, {"edit.nudge_back", "PgDn", ""}, {"edit.extend", "Shift+PgUp", ""}, {"edit.shorten", "Shift+PgDn", ""},
 		{"view.perspective", "4", ""}, {"view.top", "1", ""}, {"view.front", "2", ""}, {"view.right", "3", ""},
-		{"view.next", "Tab", ""}, {"view.grid_smaller", "[", ""}, {"view.grid_larger", "]", ""}, {"view.materials", "", ""}, {"view.inspector", "I", ""}, {"view.screenshot", "F12", ""},
+		{"view.next", "Tab", ""}, {"view.grid_smaller", "[", ""}, {"view.grid_larger", "]", ""}, {"view.materials", "", ""}, {"view.inspector", "I", ""}, {"view.scripts", "F4", ""}, {"view.screenshot", "F12", ""},
 		{"tool.select", "", ""}, {"tool.box", "B", ""}, {"tool.face", "F", ""}, {"tool.vertex", "V", ""}, {"tool.merge_vertices", "Shift+M", ""},
 		{"tool.edge", "J", ""}, {"edge.sharp", "Shift+J", ""}, {"tool.knife", "K", ""},
 		{"face.link", "L", ""}, {"face.unlink", "U", ""}, {"face.material", "T", ""}, {"face.pick_material", "Shift+T", ""},
@@ -497,6 +497,7 @@ static void TestActionRegistry (void)
 		Click (K_CTRL, false); assert (actions == 1 << session[i].action);
 	}
 	/* The same letters without Ctrl are other commands or nothing. */
+	actions = 0; Key (K_F4); assert (actions == 1 << EDITOR_UI_SCRIPTS);
 	actions = 0; Key (K_F12); assert (actions == 1 << EDITOR_UI_SCREENSHOT); /* the game's usual screenshot key */
 	actions = 0; spawns = 0; Key ('s'); Key ('z'); Key ('y'); assert (!actions);
 	Mouse (320, 248); Key ('p'); assert (!actions && spawns == 1);
@@ -607,7 +608,7 @@ static void TestShell (void)
 	Key ('i'); EditorUI_Update (); EditorUI_GetViewport (got); assert (got[2] == 760);
 	/* Docked, the inspector stays while nothing is selected, so the scene keeps its size. */
 	DrawShell (); assert (Shown ("PROPERTIES") && Shown ("Nothing selected"));
-	assert (Shown ("Hierarchy") && Shown ("Inspector") && Shown ("Map Properties") && Shown ("   Play"));
+	assert (Shown ("Hierarchy") && Shown ("Inspector") && Shown ("Map Properties") && Shown ("   Play") && Shown ("Scripts"));
 	assert (Shown ("File") && Shown ("Edit") && Shown ("View") && Shown ("Tools") && Shown ("Create") && Shown ("Map"));
 	assert (Shown ("Select") && Shown ("Box") && Shown ("Face") && Shown ("Vertex") && Shown ("Knife") && Shown ("TOP"));
 	assert (!Shown ("Save") && !Shown ("Undo")); /* menus are shut */
@@ -939,6 +940,13 @@ static void TestPaletteAndShortcuts (void)
 	while (EditorDialogs_DirectInput ((size_t)direct, &what, &input)) { assert (*what && *input); ++direct; }
 	assert (direct >= 8 && !EditorDialogs_DirectInput ((size_t)direct, &what, &input));
 	assert (Shown ("File: New") && Shown ("Ctrl+N") && Shown ("File: Save As...") && Shown ("Ctrl+Shift+S"));
+	/* Scroll through View to Tools. New actions need not fit on the first page. */
+	for (size_t i = 0; i < EditorActions_Count (); ++i)
+	{
+		if (*EditorActions_Get (i)->label) Key (K_DOWNARROW);
+		if (EditorActions_Get (i) == Act ("tool.face")) break;
+	}
+	DrawShell ();
 	/* Unlike the palette, it includes what cannot run now, such as the Face tool in a 2D view. */
 	assert (!EditorActions_Enabled (Act ("tool.face")) && Shown ("Tools: Face Tool") && Shown ("F"));
 	for (int i = 0; i < rows + direct; ++i) Key (K_DOWNARROW); /* walk to the end; the last rows come into view */

@@ -39,6 +39,7 @@ Every command is an action. In the editor, **Help > Command Palette...** searche
 | View | Larger Grid | `]` | `view.grid_larger` |
 | View | Show Materials in 3D |  | `view.materials` |
 | View | Properties Inspector | `I` | `view.inspector` |
+| View | Scripts | `F4` | `view.scripts` |
 | View | Save Screenshot | `F12` | `view.screenshot` |
 | Tools | Select Tool |  | `tool.select` |
 | Tools | Box Tool | `B` | `tool.box` |

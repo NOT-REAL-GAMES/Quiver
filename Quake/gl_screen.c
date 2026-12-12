@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "cfgfile.h"
 #include "editor_ui.h"
+#include "editor_scripts.h"
 #include "model_editor.h"
 #include "faceposer.h"
 #include "sv_dialogue.h"
@@ -1658,7 +1659,8 @@ static void SCR_DrawGUI (void *unused)
 	}
 	else if (EditorUI_IsActive ())
 	{
-		EditorUI_Draw (cbx);
+		if (EditorScripts_Active ()) EditorScripts_Draw (cbx);
+		else EditorUI_Draw (cbx);
 		if (key_dest == key_console)
 			SCR_DrawConsole (cbx);
 		if (key_dest == key_menu)
