@@ -4948,8 +4948,6 @@ void VID_Init (void)
 	Cvar_SetCallback (&vid_width, VID_Changed_f);
 	Cvar_SetCallback (&vid_height, VID_Changed_f);
 	Cvar_SetCallback (&vid_refreshrate, VID_Changed_f);
-	Cvar_SetCallback (&vid_filter, VID_FilterChanged_f);
-	Cvar_SetCallback (&vid_anisotropic, VID_FilterChanged_f);
 	Cvar_SetCallback (&vid_fsaamode, VID_FSAAChanged_f);
 	Cvar_SetCallback (&vid_fsaa, VID_FSAAChanged_f);
 	Cvar_SetCallback (&vid_vsync, VID_VsyncChanged_f);
@@ -5084,6 +5082,10 @@ void VID_Init (void)
 	R_InitMeshHeap ();
 	TexMgr_InitHeap ();
 	R_InitSamplers ();
+	/* Playtest settings are read before device creation. Only rebuild samplers
+	 * for filter changes after the initial setup. */
+	Cvar_SetCallback (&vid_filter, VID_FilterChanged_f);
+	Cvar_SetCallback (&vid_anisotropic, VID_FilterChanged_f);
 	R_CreatePipelineLayouts ();
 	R_CreatePaletteOctreeBuffers (palette_octree_colors, NUM_PALETTE_OCTREE_COLORS, palette_octree_nodes, NUM_PALETTE_OCTREE_NODES);
 	// GL_CreateRenderResources ();

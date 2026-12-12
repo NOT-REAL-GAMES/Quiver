@@ -98,11 +98,13 @@ def main():
     (work / 'user').mkdir()
     for pak in paks:
         (work / 'id1' / pak.name.lower()).symlink_to(pak)
-    shutil.copy2(Path(__file__).resolve().parents[1] / 'Misc/scripts/ecs_ripple.qs',
-                 work / args.game / 'scripts/ripple.qs')
+    root = Path(__file__).resolve().parents[1]
+    shutil.copy2(root / 'Misc/scripts/ecs_ripple.qs', work / args.game / 'scripts/ripple.qs')
+    # The game precaches a mod-only model. Use the bundled marker in this test mod.
+    (work / args.game / 'progs').mkdir()
+    shutil.copy2(root / 'Misc/vq_pak/progs/quiver_ripple.mdl', work / args.game / 'progs/glock.mdx')
     (work / args.game / 'scripts/bad.qs').write_text('void bad( {\n')
     if args.stress_map:
-        root = Path(__file__).resolve().parents[1]
         shutil.copy2(root / 'Misc/maps/ecs32768.map', work / args.game / 'maps/ecs32768.map')
         shutil.copy2(root / 'Misc/editor_defaults.wad', work / 'editor_defaults.wad')
     (work / 'id1/boot.cfg').write_text(bench.BOOT.replace('map start', 'max_edicts 32800\nmap start'))
@@ -127,13 +129,17 @@ def main():
         if 'World script updated' not in command('editor_script scripts/ripple.qs'):
             raise RuntimeError('could not set world script')
         start = len(engine.text())
-        command('editor_play')
+        # Nondefault filters used to trigger sampler creation before the child had a Vulkan device.
+        command('vid_filter 0\nvid_anisotropic 0\neditor_play')
         engine.wait(lambda text: 'Scripted playtest started' in text, start)
         packages = list(work.glob('__quiver_editor_*'))
         if len(packages) != 1 or not (packages[0] / 'progs.dat').is_file():
             raise RuntimeError(f'isolated game package missing: {packages}')
         if len(list((packages[0] / 'maps').glob('*.bsp'))) != 1:
             raise RuntimeError('compiled map was not copied into the game package')
+        settings = (packages[0] / 'quiver_playtest_render.cfg').read_text().splitlines()
+        if 'vid_filter "0"' not in settings or 'vid_anisotropic "0"' not in settings:
+            raise RuntimeError('playtest did not inherit the editor texture filters')
         children_file = Path(f'/proc/{engine.process.pid}/task/{engine.process.pid}/children')
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
@@ -145,6 +151,8 @@ def main():
         if child is None:
             raise RuntimeError('playtest child did not remain running')
         child_args = Path(f'/proc/{child}/cmdline').read_bytes().rstrip(b'\0').split(b'\0')
+        if b'-quiver-playtest-render' not in child_args:
+            raise RuntimeError('playtest child was not told to load the editor render settings')
         child_games = [os.fsdecode(child_args[i + 1]) for i, value in enumerate(child_args[:-1]) if value == b'-game']
         if child_games != [args.game, packages[0].name]:
             raise RuntimeError(f'child lost original mod search paths or changed priority: {child_games}')
