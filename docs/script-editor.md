@@ -6,6 +6,7 @@ undo history when you switch workspaces.
 
 Each map can have one [QuiverScript](quiverscript.md) world script.
 All maps in the current game or mod share one QuakeC project.
+For practical scripting recipes, see [Writing QuiverScript](quiverscript-guide.md).
 
 ## Try a world script
 

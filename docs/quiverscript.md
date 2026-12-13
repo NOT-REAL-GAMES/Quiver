@@ -1,5 +1,8 @@
 # QuiverScript
 
+For a first script and a worked shootable padlock, start with
+[Writing QuiverScript](quiverscript-guide.md).
+
 Press `F4` in the map editor to open the [Scripts workspace](script-editor.md).
 You can edit a map's world script, choose a QuakeC project and playtest
 unsaved changes with `F9`.
