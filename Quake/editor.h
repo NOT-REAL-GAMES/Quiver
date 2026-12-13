@@ -8,8 +8,14 @@
 void Editor_Init (void);
 void Editor_Frame (void);
 void Editor_Shutdown (void);
+/* Handle a request to close the application's main window. */
+void Editor_WindowClose (void);
+/* Resume the current document or start a new room from the main menu. */
+qboolean Editor_OpenWorkspace (void);
 /* An unfocused editor leaves rendering to its scripted playtest. */
 qboolean Editor_ShouldRenderFrame (void);
+/* Value to archive while an in-process playtest is using temporary video settings. */
+const char *Editor_PlaytestSavedCvar (const char *name);
 /* Called for F9 events; returns true only while an editor session owns it. */
 qboolean Editor_ToggleKey (qboolean down);
 /* A model was read again (model_reload.c): its placements' outlines are made again from its new size. */

@@ -637,6 +637,12 @@ static ui_control_t *hit(ui_control_t *n,float x,float y,unsigned depth)
 }
 ui_control_t *UI_GetModal(const ui_context_t *c)
 {return c&&c->modal_count?c->modals[c->modal_count-1]:NULL;}
+bool UI_PointerOverControl(const ui_context_t *c,float x,float y)
+{
+    if(!c||c->destroy_requested||!isfinite(x)||!isfinite(y))return false;
+    ui_control_t *modal=UI_GetModal(c);
+    return hit(modal?modal:c->root,x,y,0)!=NULL;
+}
 bool UI_CanCancel(const ui_context_t *c)
 {
     if(!c||c->destroy_requested)return false;
@@ -724,7 +730,7 @@ bool UI_MouseMove(ui_context_t *c,float x,float y)
     ui_control_t *base=c->modal_count?c->modals[c->modal_count-1]:c->root;
     ui_control_t *target=hit(base,x,y,0),*old=c->hover;
     if(old!=target){c->hover=target;c->hover_since=c->time;c->tooltip_suppressed=false;
-        if(target&&target->kind==UI_MENU_ITEM)focus_inner(c,target);
+        if(moved&&target&&target->kind==UI_MENU_ITEM)focus_inner(c,target);
         if(old&&!old->dead&&old->event){ui_event_t e={.type=UI_EVENT_MOUSE_EXIT,.x=x,.y=y};old->event(old,&e,old->event_user);}
         if(!c->destroy_requested&&target&&effectively_active(target)&&target->event){ui_event_t e={.type=UI_EVENT_MOUSE_ENTER,.x=x,.y=y};target->event(target,&e,target->event_user);}}
     bool captured=has_capture(c);ui_event_t e={.type=UI_EVENT_MOUSE_MOVE,.x=x,.y=y};

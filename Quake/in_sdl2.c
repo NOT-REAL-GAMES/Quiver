@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "in_sdl.h"
+#include "editor.h"
 #include "editor_ui.h"
 #include "editor_scripts.h"
 #include "model_editor.h"
@@ -156,7 +157,9 @@ void IN_SendKeyEvents (void)
 		switch (event.type)
 		{
 		case SDL_WINDOWEVENT:
-			if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED)
+			if (event.window.event == SDL_WINDOWEVENT_CLOSE && VID_GetWindow () && event.window.windowID == SDL_GetWindowID (VID_GetWindow ()))
+				Editor_WindowClose ();
+			else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED)
 			{
 				S_UnblockSound ();
 				VID_FocusGained ();
@@ -164,8 +167,13 @@ void IN_SendKeyEvents (void)
 			else if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
 			{
 				S_BlockSound ();
-				if (EditorUI_IsActive ()) { EditorUI_CancelDrag (); Key_ClearStates (); }
+				IN_WindowFocusLost ();
 				VID_FocusLost ();
+			}
+			else if (event.window.event == SDL_WINDOWEVENT_LEAVE)
+			{
+				EditorUI_MouseLeft ();
+				IN_RestoreEditorCursor ();
 			}
 			else if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
 			{
@@ -176,6 +184,8 @@ void IN_SendKeyEvents (void)
 			}
 			break;
 		case SDL_TEXTINPUT:
+			if (IN_DeckEditorTextInput (event.text.text))
+				break;
 			IN_SetGamepadInputActive (false);
 			if (in_debugkeys.value)
 				IN_DebugTextEvent (&event);
@@ -229,7 +239,6 @@ void IN_SendKeyEvents (void)
 
 		case SDL_MOUSEBUTTONDOWN:
 		case SDL_MOUSEBUTTONUP:
-			IN_SetGamepadInputActive (false);
 			if (event.button.button < 1 || event.button.button > countof (buttonremap))
 			{
 				Con_Printf ("Ignored event for mouse button %d\n", event.button.button);
@@ -247,25 +256,16 @@ void IN_SendKeyEvents (void)
 				IN_ScaleMouseCoords ((float)event.button.x, (float)event.button.y, &x, &y);
 				Faceposer_MouseAt (x, y);
 			}
-			Key_Event (buttonremap[event.button.button - 1], event.button.state == SDL_PRESSED);
+			IN_MouseButtonEvent (buttonremap[event.button.button - 1], event.button.state == SDL_PRESSED, (float)event.button.x, (float)event.button.y);
 			break;
 
 		case SDL_MOUSEWHEEL:
-			IN_SetGamepadInputActive (false);
-			if (event.wheel.y > 0)
-			{
-				Key_Event (K_MWHEELUP, true);
-				Key_Event (K_MWHEELUP, false);
-			}
-			else if (event.wheel.y < 0)
-			{
-				Key_Event (K_MWHEELDOWN, true);
-				Key_Event (K_MWHEELDOWN, false);
-			}
+			IN_MouseWheelEvent (event.wheel.y);
 			break;
 
 		case SDL_MOUSEMOTION:
-			IN_SetGamepadInputActive (false);
+			if (!IN_MarkMouseMotion ((float)event.motion.x, (float)event.motion.y))
+				break;
 			IN_MouseMotion (event.motion.xrel, event.motion.yrel);
 			if (Faceposer_IsActive () && key_dest == key_game)
 			{
@@ -322,15 +322,14 @@ void IN_SendKeyEvents (void)
 			break;
 
 		case SDL_QUIT:
-			if (!EditorScripts_CanLeave ()) break;
-			CL_Disconnect ();
-			Sys_Quit ();
+			Editor_WindowClose ();
 			break;
 
 		default:
 			break;
 		}
 	}
+	IN_DeckEditorUpdateAliases ();
 }
 
 static int SDLCALL IN_FilterMouseEvents (const SDL_Event *event)

@@ -50,6 +50,8 @@ bool EditorNodeUI_AddGrabbable (editor_node_id_t id, editor_joint_type_t joint_t
  * change is one undo step and marks the nodes changed. False, nothing
  * changed and `error` given why, if the text is refused. */
 bool EditorNodeUI_SetField (editor_node_id_t id, const char *key, const char *text, char *error, size_t error_size, char *note, size_t note_size);
+/* Set both model-local bounds in one undo step. */
+bool EditorNodeUI_SetModelBounds (editor_node_id_t id, const float mins[3], const float maxs[3]);
 /* Moves a node's Transform origin (in the world) and marks the document
  * changed if it moved. False if the node has no Transform. Its joint's anchor
  * is relative to the origin, so the hinge moves with it. */

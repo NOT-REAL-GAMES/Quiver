@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "bgmusic.h"
+#include "editor.h"
 #include "in_sdl.h"
 #include "r_ssao.h"
 #include "r_kru.h"
@@ -776,7 +777,7 @@ void M_Mouse_UpdateCursor (int *cursor, int left, int right, int top, int item_h
 //=============================================================================
 /* MAIN MENU */
 
-#define MAIN_ITEMS 5
+#define MAIN_ITEMS 6
 
 void M_Menu_Main_f (void)
 {
@@ -810,6 +811,7 @@ void M_Main_Draw (cb_context_t *cbx)
 	M_DrawPic (cbx, (320 - p->width) / 2, 4, p);
 
 	M_DrawTransPic (cbx, 72, 32, menu2 ? menu2 : Draw_CachePic ("gfx/mainmenu.lmp"));
+	M_PrintWhite (cbx, 72, 38 + (main_items - 1) * 20, Editor_ToggleKey (false) ? "Return to Editor" : "Map Editor");
 
 	f = (int)(realtime * 10) % 6;
 
@@ -852,6 +854,12 @@ void M_Main_Key (int key)
 	case K_KP_ENTER:
 	case K_ABUTTON:
 	case K_MOUSE1:
+		if (m_main_cursor == MAIN_ITEMS + (menu2 ? 1 : 0) - 1)
+		{
+			if (Editor_OpenWorkspace ())
+				m_state = m_none;
+			break;
+		}
 		switch (m_main_cursor)
 		{
 		case 0:

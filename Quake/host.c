@@ -480,7 +480,7 @@ void Host_WriteConfiguration (void)
 
 		// VID_SyncCvars (); //johnfitz -- write actual current mode to config file, in case cvars were messed with
 
-		Cvar_WriteVariables (f, CVAR_ARCHIVE);
+		Cvar_WriteVariables (f, CVAR_ARCHIVE, Editor_PlaytestSavedCvar);
 		fprintf (f, "vid_restart\n");
 		fclose (f);
 
@@ -492,7 +492,7 @@ void Host_WriteConfiguration (void)
 		}
 
 		Key_WriteBindings (f);
-		Cvar_WriteVariables (f, CVAR_ARCHIVE_GAME);
+		Cvar_WriteVariables (f, CVAR_ARCHIVE_GAME, Editor_PlaytestSavedCvar);
 		fprintf (f, "+mlook\n"); // always enable mouse look on config, can be overriden by -mlook in autoexec.cfg
 		fclose (f);
 	}
@@ -537,7 +537,7 @@ static void Host_WriteConfig_f (void)
 	}
 
 	Key_WriteBindings (f);
-	Cvar_WriteVariables (f, CVAR_ARCHIVE | CVAR_ARCHIVE_GAME);
+	Cvar_WriteVariables (f, CVAR_ARCHIVE | CVAR_ARCHIVE_GAME, Editor_PlaytestSavedCvar);
 	fprintf (f, "vid_restart\n");
 	fprintf (f, "+mlook\n");
 	fclose (f);
@@ -1560,7 +1560,7 @@ void Host_Init (void)
 			int edicts_arg = COM_CheckParm ("-quiver-playtest-edicts");
 			if (edicts_arg && edicts_arg + 1 < com_argc)
 				Cbuf_AddText (va ("max_edicts %d\n", CLAMP (MIN_EDICTS, atoi (com_argv[edicts_arg + 1]), MAX_EDICTS)));
-			/* Restore the editor's live render settings after startup scripts.
+			/* Apply the playtest's render settings after startup scripts.
 			 * vid_restart only applies a mode if one of its cvars changed. */
 			if (COM_CheckParm (EDITOR_PLAYTEST_RENDER_OPTION))
 				Cbuf_AddText ("exec " EDITOR_PLAYTEST_RENDER_CONFIG "\nvid_restart\n");

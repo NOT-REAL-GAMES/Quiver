@@ -1,10 +1,50 @@
 # In-engine map editor
 
+Choose **Map Editor** from Quiver's main menu to open a starter room or resume your current document. Open existing source maps through **File → Open**.
+
+Closing the game window with unsaved map edits opens a prompt. **Save** writes the map and closes the window, **Discard** closes without saving, and **Cancel** keeps the editor open. For a new map, **Save** opens **Save As** so you can name it first.
+
 Open the console and enter `editor_new` to start with one enclosed 3D sector, a player start and a light. The editor works before a map is loaded. Use `editor_open <name>` to edit a source file from the active game directory's `maps/<name>.map`; compiled BSPs cannot be opened as editable source. Names use letters, numbers, `_` and `-`. Existing Quake brush `.map` files remain editable; `editor_new_brush` creates a legacy brush document.
 
 The editor window has a menu bar across the top with a toolbar under it, the Hierarchy of nodes down the left, a status bar along the bottom and the Inspector on the right, with the scene in the middle. The menus hold every command with its shortcut; an entry is greyed while it does not apply. The toolbar switches between whole-sector selection, the Box tool and the face, vertex, edge and knife tools, and lights the active one; **Play** in its middle playtests the map. The Hierarchy and the Inspector's component cards edit the map's nodes ([Node document integration](node_integration.md#the-hierarchy-and-the-inspector)); the Inspector's **Map Properties** tab is the Properties inspector described below, and the dock turns to it when something of the map is selected. The status bar shows the latest message on the left and the pointer position, view and selection on the right. A command that places something, such as **Create > Light**, uses the pointer when you press its key over the scene and the middle of the view when you pick it from a menu. A window narrower than 900 interface units has no toolbar or Hierarchy, and floats the Properties inspector over the scene instead of docking it.
 
 The editor opens in a perspective view of the actual source faces. Move the camera with `W`, `A`, `S`, and `D`: `W` and `S` fly along the view direction, so looking up or down and pressing `W` climbs or descends, while `A` and `D` strafe level. Use `Q` and `E` to move straight down and up. Hold Shift to move faster, drag with the right or middle mouse button to look around, and use the mouse wheel to move forward or back. Left-click a sector and drag to move it in the view plane. Shift-drag on the ground plane creates a 128-unit-high box sector on the 16-unit grid; aim downward to reach the ground. `P` places the player start on that plane.
+
+## Controller
+
+Choose **Map Editor** with **A**. Use **Fly** to move through the scene and **Pointer** to edit with a cursor. Click the right stick to switch modes.
+Controller Fly mode shows the reticle and keeps the hidden mouse pointer inside the window. The pointer is released in Pointer mode, when a menu or dialog opens, or when Quiver loses focus.
+In Pointer mode, the mouse, Deck trackpad, and right stick all move the system cursor. Bring the cursor into the editor window to pick with A or R2, or move it with the right stick.
+
+| Input | Action |
+| --- | --- |
+| Left stick | Fly in perspective or pan in orthographic views |
+| Right stick | Look in Fly mode or move the cursor in Pointer mode |
+| D-pad Up / Down | Fly up / down, or zoom in / out in orthographic views |
+| D-pad Left / Right | Halve / double the snap-grid size |
+| Hold left stick click | Move the camera faster |
+| A | Confirm in menus and dialogs, or pick and drag in the scene |
+| R2 | Left-click or hold to drag |
+| Hold L3, press R2 | Toggle the object, face, edge, or vertex under the cursor or reticle in its selection tool |
+| Left trackpad click in Face mode | Pick the material from the face under the cursor or reticle |
+| Right trackpad click in Face mode | Apply the current material to the face under the cursor or reticle |
+| B | Cancel a gesture, close a menu or dialog, or clear the scene selection |
+| L2 in the scene | Open the context menu at the reticle or pointer |
+| D-pad up / down over the Inspector | Scroll the panel in Pointer mode when no text field has focus |
+| Y | Open the editor menus |
+| D-pad or left stick | Navigate an open menu or dialog |
+| LB / RB | Undo / redo in the scene, or move focus in a dialog |
+| Hold View, press Menu | Start a playtest or return to the editor |
+
+Use Pointer mode to reach the toolbar, Hierarchy, and Inspector. For example, move a light by holding R2 and moving the right stick, then click an Inspector field to edit its value. To make a room, choose **View → Top View** and **Tools → Box Tool**, then hold R2 on one corner, move the right stick to the opposite corner, and release R2. Use the Face tool in **3D View** to reshape a room.
+
+In **Face** mode, aim at the source face and click the left trackpad, then aim at the destination face and click the right trackpad. The face selection stays in place. These bindings use the Deck’s native trackpad buttons. If a Steam Input layout presents the pads as other controls, select a face and use **Tools → Pick Material From Face** or **Tools → Apply Material**.
+
+On Steam Deck, focus the text field before opening the Steam keyboard with **Steam + X**. The stock Desktop layout also opens it with **X**. After closing the keyboard, press **A** to apply the focused field's value or **B** to cancel.
+
+In **File → Save As**, type into the focused **Name** field, close the keyboard, and press **A** to save. From **Name**, pressing **RB** twice moves focus past the map list to **Save**, where **A** also saves. If the name belongs to another map, focus starts on **Cancel**. Choose **Replace** explicitly to overwrite it.
+
+## Editing the map
 
 In a sector document, press `F` to enter face mode: click a face and drag vertically to move it along its normal. Ctrl-click adds or removes another face from the selection, and repeated clicks in one spot cycle the faces under the pointer. With faces selected, `X` extrudes all of them along their own normals by one grid step, and Shift+`X` recesses them; dragging a chosen face still moves it interactively. Ctrl-clicking a face in a different sector keeps the earlier faces selected. Press `V` for vertex mode, then select a sector and drag a visible vertex in the view plane. Press `J` for edge mode: every source edge is drawn, click one to choose it, Ctrl-click to add more, and drag a chosen edge to move both of its endpoints. A plain click only selects; the edge starts moving after the pointer has travelled a few pixels, so releasing a click leaves the gizmo available. **Mark Edge Sharp** (`Shift+J`) keeps the chosen edges hard when world normals are smoothed; chosen sharp edges are drawn red, and pressing it again when every chosen edge is already sharp smooths them. Moving an edge or a vertex may triangulate the faces it bends. Vertex positions snap to the world grid; dragging near another visible vertex snaps to and merges it, even when that vertex is off-grid. Ctrl-click in vertex mode adds vertices to the selection, and a plain click selects one. **Merge Vertices** (`Shift+M`) in the toolbar or Tools menu welds all chosen vertices into one at their centre; if that position cannot close the surrounding shells, it keeps the selected vertex nearest the centre and tries each chosen vertex in turn. Drag-snap merging still works. A merge that would make invalid geometry is rejected. Press the same mode key again to return to sector selection. Moving vertices can create sloped surfaces; affected faces are triangulated where necessary. Shared vertices remain connected.
 

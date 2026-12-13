@@ -16,6 +16,7 @@ enum
 	F_PARENT,
 	F_ORIGIN,
 	F_ANGLES,
+	F_SCALE,
 	F_KIND,
 	F_PROMPT,
 	F_STRENGTH,
@@ -39,6 +40,7 @@ static const editor_node_field_t fields[F_COUNT] = {
 	[F_PARENT] = {"parent", "Parent", "The parent node's id or name, or none. A relation only: it does not move the node.", EDITOR_COMP_NONE},
 	[F_ORIGIN] = {"transform.origin", "Origin", "Where the node is, in the world: x y z.", EDITOR_COMP_TRANSFORM},
 	[F_ANGLES] = {"transform.angles", "Angles", "pitch yaw roll, degrees.", EDITOR_COMP_TRANSFORM},
+	[F_SCALE] = {"transform.scale", "Scale", "Uniform size of the model. Use 1 for its original size or 0.5 for half size.", EDITOR_COMP_TRANSFORM},
 	[F_KIND] = {"interactable.kind", "Interaction", "How the player interacts: grab, use, toggle...", EDITOR_COMP_INTERACTABLE},
 	[F_PROMPT] = {"interactable.prompt", "Prompt", "What the player is shown over it. Empty shows the kind.", EDITOR_COMP_INTERACTABLE},
 	[F_STRENGTH] = {"interactable.strength", "Strength", "A multiple of the player's force, 0 or more.", EDITOR_COMP_INTERACTABLE},
@@ -64,6 +66,7 @@ const editor_node_field_t *EditorNodeFields_Find (const char *key)
 	if (!key) return NULL;
 	if (!strcmp (key, "origin")) return &fields[F_ORIGIN];
 	if (!strcmp (key, "angles")) return &fields[F_ANGLES];
+	if (!strcmp (key, "scale")) return &fields[F_SCALE];
 	for (size_t i = 0; i < F_COUNT; ++i)
 		if (!strcmp (fields[i].key, key)) return &fields[i];
 	return NULL;
@@ -140,6 +143,7 @@ bool EditorNodeFields_Get (const editor_document_t *doc, editor_node_id_t id, co
 	}
 	case F_ORIGIN: Numbers (out, size, xf->origin, 3); break;
 	case F_ANGLES: Numbers (out, size, xf->angles, 3); break;
+	case F_SCALE: Number (out, size, xf->scale); break;
 	case F_KIND: snprintf (out, size, "%s", in->type); break;
 	case F_PROMPT: snprintf (out, size, "%s", in->prompt); break;
 	case F_STRENGTH: Number (out, size, in->strength); break;
@@ -415,6 +419,14 @@ bool EditorNodeFields_Set (editor_document_t *doc, editor_node_id_t id, const ch
 	case F_ANGLES:
 		if (!ReadNumbers (value, v, 3)) { Say (error, error_size, "%s: three numbers, x y z", field->key); return false; }
 		memcpy (which == F_ORIGIN ? c.transform.origin : c.transform.angles, v, sizeof (v));
+		break;
+	case F_SCALE:
+		if (!ReadNumbers (value, v, 1) || v[0] < EDITOR_NODE_SCALE_MIN || v[0] > EDITOR_NODE_SCALE_MAX)
+		{
+			Say (error, error_size, "%s needs one number between %g and %g", field->label, EDITOR_NODE_SCALE_MIN, EDITOR_NODE_SCALE_MAX);
+			return false;
+		}
+		c.transform.scale = v[0];
 		break;
 	case F_KIND:
 		if (!IsWord (value) || strlen (value) >= sizeof (c.interactable.type))

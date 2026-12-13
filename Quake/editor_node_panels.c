@@ -16,6 +16,7 @@
 #define NP_ROWS		  256
 #define NP_CARDS	  40
 #define NP_MENU_ITEMS 320
+#define NP_BRUSH_REFS 256
 #define NP_BUTTONS	  64
 #define NP_SIGNATURE  8192
 #define NP_FOLD		  (EDITOR_COMP_COUNT + EDITOR_SCRIPT_MAX)
@@ -473,8 +474,8 @@ static void DropdownAction (ui_control_t *control, void *user)
 	}
 	else if (!strcmp (f->key, "geometry.ref"))
 	{
-		static char refs[EDITOR_NODE_PANELS_MODELS][EDITOR_NODE_PANELS_PATH];
-		size_t n = np.host.brush_refs ? np.host.brush_refs (np.host.user, refs, EDITOR_NODE_PANELS_MODELS) : 0;
+		static char refs[NP_BRUSH_REFS][EDITOR_NODE_PANELS_PATH];
+		size_t n = np.host.brush_refs ? np.host.brush_refs (np.host.user, refs, NP_BRUSH_REFS) : 0;
 		if (!n)
 		{
 			snprintf (refs[0], sizeof (refs[0]), "worldspawn");
@@ -750,24 +751,31 @@ static const char *const joint_types[] = {"revolute", "prismatic", "fixed", NULL
 static const char *const stop_modes[] = {"off", "limits", "always", NULL};
 static const char *const interaction_kinds[] = {"grab", "use", "toggle", NULL};
 
-static void ModelPicked (int index, const char *text)
-{
-	(void)index;
-	char error[160] = "", note[96] = "";
-	const bool ok = EditorNodeUI_SetField (EditorNodeInspector_Selected (), "model.path", text, error, sizeof (error), note, sizeof (note));
-	Said (ok, "model.path", error, note);
-}
 static void PickModelAction (ui_control_t *control, void *user)
 {
+	(void)control;
 	(void)user;
-	static char paths[EDITOR_NODE_PANELS_MODELS][EDITOR_NODE_PANELS_PATH];
-	const size_t count = np.host.models ? np.host.models (np.host.user, paths, EDITOR_NODE_PANELS_MODELS) : 0;
-	MenuBegin ();
-	MenuItem ("(none)", ModelPicked, 0, "", true);
-	for (size_t i = 0; i < count; ++i) MenuItem (paths[i], ModelPicked, (int)i, paths[i], true);
-	if (!count) MenuItem ("No models found", NULL, 0, NULL, false);
-	const ui_rect_t r = UI_GetRect (control);
-	MenuOpen (r.x, r.y + r.height);
+	if (np.host.browse_model) np.host.browse_model (np.host.user, EditorNodeInspector_Selected ());
+}
+
+static void UseModelBounds (ui_control_t *control, void *user)
+{
+	(void)control;
+	(void)user;
+	const editor_node_t *node = Selected ();
+	const editor_comp_model_t *model = node ? EditorNode_GetComponent (node, EDITOR_COMP_MODEL) : NULL;
+	if (!model || !*model->path)
+	{
+		Status ("Choose a model first");
+		return;
+	}
+	float mins[3], maxs[3];
+	if (!np.host.model_bounds (np.host.user, model->path, mins, maxs))
+	{
+		Status ("Could not read bounds for this model");
+		return;
+	}
+	Status (EditorNodeUI_SetModelBounds (node->id, mins, maxs) ? "Copied model bounds" : "Could not set model bounds");
 }
 
 static void AddChosen (int index, const char *text)
@@ -910,6 +918,7 @@ static void BuildInspector (void)
 	{
 		VectorRow (body, id, "transform.origin", "Position", 3, 1);
 		VectorRow (body, id, "transform.angles", "Rotation", 3, 1);
+		NumberRow (body, id, "transform.scale", "Scale", EDITOR_NODE_SCALE_MIN);
 	}
 	if (Has (node, EDITOR_COMP_MODEL) && (body = Card ("Model", EDITOR_COMP_MODEL, true)))
 	{
@@ -918,11 +927,13 @@ static void BuildInspector (void)
 		if (row)
 		{
 			Edit (row, f);
-			np_button_t *pick = AddButton (row, "pick_model", "...", PickModelAction, 0);
-			if (pick) { UI_SetMinSize (pick->control, 26, NP_ROW_HEIGHT); UI_SetTooltip (pick->control, "Pick a model"); }
+			np_button_t *pick = np.host.browse_model ? AddButton (row, "pick_model", "Browse", PickModelAction, 0) : NULL;
+			if (pick) { UI_SetMinSize (pick->control, 52, NP_ROW_HEIGHT); UI_SetTooltip (pick->control, "Open the Model Browser"); }
 		}
 		VectorRow (body, id, "model.mins", "Bounds Min", 3, 1);
 		VectorRow (body, id, "model.maxs", "Bounds Max", 3, 1);
+		np_button_t *bounds = np.host.model_bounds ? AddButton (body, "use_model_bounds", "Use Model Bounds", UseModelBounds, 0) : NULL;
+		if (bounds) UI_SetMinSize (bounds->control, 0, NP_ROW_HEIGHT);
 	}
 	if (Has (node, EDITOR_COMP_GEOMETRY) && (body = Card ("Geometry", EDITOR_COMP_GEOMETRY, true))) DropdownRow (body, id, "geometry.ref", "Brush Ref", NULL);
 	if (Has (node, EDITOR_COMP_INTERACTABLE) && (body = Card ("Interactable", EDITOR_COMP_INTERACTABLE, true)))

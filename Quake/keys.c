@@ -1043,8 +1043,13 @@ qboolean Key_GamepadNavigationActive (void)
 {
 	if (key_inputgrab.active || M_WaitingForKeyBinding ())
 		return false;
-	return key_dest == key_menu || key_dest == key_console ||
-		(key_dest == key_game && !EditorUI_IsActive () && !ModelEditor_IsActive () && !Faceposer_IsActive () && CL_Dialogue_Showing ());
+	if (key_dest == key_menu || key_dest == key_console)
+		return true;
+	if (key_dest != key_game)
+		return false;
+	if (EditorUI_IsActive ())
+		return EditorScripts_Active () || EditorControls_BlocksEditor ();
+	return !ModelEditor_IsActive () && !Faceposer_IsActive () && CL_Dialogue_Showing ();
 }
 
 void Key_GamepadNavigate (int key, qboolean repeat)
@@ -1060,7 +1065,12 @@ void Key_GamepadNavigate (int key, qboolean repeat)
 		Key_Console (arrows[key - K_DPAD_UP]);
 		break;
 	case key_game:
-		CL_Dialogue_KeyEvent (key, true);
+		if (EditorUI_IsActive () && EditorScripts_Active ())
+			EditorScripts_Key (arrows[key - K_DPAD_UP], true, false, false);
+		else if (EditorUI_IsActive ())
+			EditorUI_GamepadKey (key, true);
+		else
+			CL_Dialogue_KeyEvent (key, true);
 		break;
 	default:
 		break;
@@ -1148,6 +1158,9 @@ void Key_EventWithKeycode (int key, qboolean down, int keycode)
 
 	if (key_dest == key_game && EditorUI_IsActive () && EditorScripts_Active ())
 	{
+		static const int script_gamepad_keys[] = {K_UPARROW, K_DOWNARROW, K_LEFTARROW, K_RIGHTARROW, K_ENTER, K_ESCAPE};
+		if (physical_key >= K_DPAD_UP && physical_key <= K_BBUTTON)
+			key = script_gamepad_keys[physical_key - K_DPAD_UP];
 		if (down && repeat && (key == K_F9 || key == K_F4)) return;
 		EditorScripts_Key (key, down, keydown[K_CTRL], keydown[K_SHIFT]);
 		return;
@@ -1189,7 +1202,8 @@ void Key_EventWithKeycode (int key, qboolean down, int keycode)
 			q_snprintf (cmd, sizeof (cmd), "-%s %i\n", keybindings[key] + 1, key);
 			Cbuf_AddText (cmd);
 		}
-		EditorUI_KeyEvent (key, down);
+		if (physical_key < K_LTHUMB || physical_key > K_TOUCHPAD || !EditorUI_GamepadKey (physical_key, down))
+			EditorUI_KeyEvent (key, down);
 		return;
 	}
 

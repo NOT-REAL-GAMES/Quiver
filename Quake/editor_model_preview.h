@@ -16,6 +16,10 @@ typedef struct
 void EditorModelPreview_BeginFrame (void);
 void EditorModelPreview_Prepare (const editor_map_model_t *placement);
 void EditorModelPreview_Clear (void);
+/* Set before BeginFrame. NULL clears the browser selection. The preview is
+ * drawn in the given framebuffer rectangle during the editor UI pass. */
+void EditorModelPreview_SetBrowserModel (const char *path);
+qboolean EditorModelPreview_DrawBrowser (cb_context_t *cbx, int left, int top, int right, int bottom);
 qboolean EditorModelPreview_Perspective (editor_model_view_t *view, int width, int height,
 	int left, int top, int right, int bottom, const vec3_t camera, const vec3_t forward,
 	const vec3_t right_axis, const vec3_t up, float focal);

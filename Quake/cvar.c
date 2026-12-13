@@ -810,7 +810,7 @@ Writes lines containing "set variable value" for all variables
 with the archive flag set to true.
 ============
 */
-void Cvar_WriteVariables (FILE *f, cvarflags_t archive_flag)
+void Cvar_WriteVariables (FILE *f, cvarflags_t archive_flag, const char *(*saved_value) (const char *name))
 {
 	cvar_t *var;
 
@@ -820,7 +820,8 @@ void Cvar_WriteVariables (FILE *f, cvarflags_t archive_flag)
 		{
 			if (var->flags & (CVAR_USERDEFINED | CVAR_SETA))
 				fprintf (f, "seta ");
-			fprintf (f, "%s \"%s\"\n", var->name, var->string);
+			const char *value = saved_value ? saved_value (var->name) : NULL;
+			fprintf (f, "%s \"%s\"\n", var->name, value ? value : var->string);
 		}
 	}
 }

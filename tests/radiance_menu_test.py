@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 menu = (ROOT / 'Quake/menu.c').read_text()
 runtime = (ROOT / 'Quake/radiance_runtime.c').read_text()
 video = (ROOT / 'Quake/gl_vidsdl.c').read_text()
+video_header = (ROOT / 'Quake/vid.h').read_text()
 
 
 def function(source, name):
@@ -35,6 +36,8 @@ end = menu.index('};', start) + 2
 enum_source = menu[start:end]
 radiance_decl = re.search(r'^cvar_t r_radiance = \{[^\n]+;', runtime, re.M)
 assert radiance_decl, 'r_radiance declaration missing'
+half_resolution = re.search(r'^#define VID_RENDER_HALF[^\n]+', video_header, re.M)
+assert half_resolution, 'half-resolution setting missing'
 
 harness = r'''
 #include <assert.h>
@@ -77,8 +80,9 @@ static void M_GraphicsOptions_ChooseNextAASamples(int dir) {(void)dir;}
 static void M_GraphicsOptions_ChooseNextParticles(int dir) {(void)dir;}
 static float M_GetSliderPos(float a,float b,float c,int d,int e,float f,int g,float h,float i)
 {(void)a;(void)b;(void)d;(void)e;(void)f;(void)g;(void)h;(void)i;return c;}
-''' + '\n'.join(function(video, name) for name in (
-    'VID_KRURequested', 'GL_SceneUpscaleFilter', 'VID_Menu_RenderMode',
+''' + half_resolution.group() + '\n' + '\n'.join(function(video, name) for name in (
+    'VID_KRURequested', 'GL_SceneUpscaleFilter', 'VID_HalfResolutionRequested',
+    'VID_InternalSizeForOutput', 'VID_Menu_RenderMode',
     'VID_Menu_KRUResolution', 'VID_SelectKRUTent', 'VID_Menu_ChooseNextUpscaler',
 )) + '\n' + enum_source + '\n' + function(menu, 'M_GraphicsOptions_NumItems') + '\n' + function(menu, 'M_GraphicsOptions_ChooseNextTentScale') + '\n' + function(menu, 'M_GraphicsOptions_ChooseNextAAMode') + '\n' + function(menu, 'M_GraphicsOptions_AdjustSliders') + '\n' + function(runtime, 'R_RadianceActive') + '\n' + function(runtime, 'R_RadianceMenuStatus') + r'''
 int main(void)
@@ -158,6 +162,19 @@ int main(void)
     VID_Menu_ChooseNextUpscaler(1);
     assert(VID_KRURequested() && r_tent.value==2 && r_kru_tent.value==2);
     assert(r_width.value==960 && r_height.value==540);
+    /* The playtest mode shows the effective size and remains relative through menu changes. */
+    r_width.value=r_height.value=VID_RENDER_HALF;
+    output_mode=(vid_menu_mode){1280,800};
+    vid_menu_mode mode=VID_Menu_RenderMode();
+    assert(mode.width==640 && mode.height==400);
+    output_mode=(vid_menu_mode){1920,1080};
+    mode=VID_Menu_RenderMode();
+    assert(mode.width==960 && mode.height==540);
+    VID_SelectKRUTent(false);
+    VID_SelectKRUTent(true);
+    VID_Menu_ChooseNextUpscaler(1);
+    VID_Menu_ChooseNextUpscaler(-1);
+    assert(r_width.value==VID_RENDER_HALF && r_height.value==VID_RENDER_HALF && r_tent.value==2);
     puts("PASS: radiance menu, standalone TENT, both KRU selection orders and persisted method");
 }
 '''

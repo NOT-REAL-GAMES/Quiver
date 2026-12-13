@@ -6,6 +6,7 @@
 
 #include "ui_control.h"
 #include "editor_actions.h"
+#include "editor_node.h"
 
 #define EDITOR_RECENT_SLOTS 4
 
@@ -24,6 +25,9 @@ void EditorDialogs_Open (void);
 void EditorDialogs_Save (void);
 void EditorDialogs_SaveAs (void);
 void EditorDialogs_OpenRecent (int slot);
+/* Continue to quit after saving or discarding any changes. */
+void EditorDialogs_Quit (void);
+qboolean EditorDialogs_QuitPending (void);
 /* The command palette lists the actions available now and narrows them as
  * you type; Enter runs the highlighted one. The shortcuts dialog lists every
  * action with its keys, followed by the pointer and camera controls. */
@@ -33,6 +37,10 @@ void EditorDialogs_Shortcuts (void);
  * pictures, narrowed by a search. Picking one makes it the current
  * material; Enter, a double click or Use closes the browser on it. */
 void EditorDialogs_Materials (void);
+/* Browse the active games' models and assign one to this node. */
+void EditorDialogs_Models (editor_node_id_t node);
+/* The highlighted path while the browser is open, or NULL. */
+const char *EditorDialogs_ModelPreviewPath (void);
 /* How the material is laid on the face chosen with the face tool: its
  * shift, scale and rotation as numbers. Enter or Apply puts them on the
  * face, Fit lays one whole picture over it, Reset removes the alignment;

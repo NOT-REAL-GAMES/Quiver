@@ -10,6 +10,7 @@
 #include "editor_scripts.h"
 #include "editor_workspace.h"
 #include "editor_controls.h"
+#include "editor_dialogs.h"
 #include "editor_model_preview.h"
 #include "editor_material_assets.h"
 #include "texture_names.h"
@@ -36,6 +37,31 @@ static double editor_stage_start;
 static cvar_t editor_texture = {"editor_texture", "stone1", CVAR_ARCHIVE};
 /* Pixels per interface unit; 0 picks a scale from the window height. */
 static cvar_t editor_ui_scale = {"editor_ui_scale", "0", CVAR_ARCHIVE};
+typedef struct
+{
+	const char *name;
+	qboolean set_default;
+	int value;
+	char *saved;
+} editor_playtest_video_t;
+
+static editor_playtest_video_t editor_playtest_video[] = {
+	{"vid_fullscreen", true, 1},
+	{"vid_desktopfullscreen", true, 1},
+	{"vid_fsaa", true, 0},
+	{"r_width", true, VID_RENDER_HALF},
+	{"r_height", true, VID_RENDER_HALF},
+	{"r_upscalefilter", true, 2},
+	{"r_tent", true, 2},
+	/* A fullscreen mode switch can synchronize these to the display. */
+	{"vid_width", false},
+	{"vid_height", false},
+	{"vid_refreshrate", false},
+};
+static int editor_playtest_window_position[2];
+static qboolean editor_playtest_has_window_position;
+static void Editor_RestorePlaytestVideo (void);
+
 /* Maps opened or saved most recently, newest first, separated by ';'. */
 #define EDITOR_RECENT_MAPS 4
 static cvar_t editor_recent = {"editor_recent", "", CVAR_ARCHIVE};
@@ -67,7 +93,7 @@ static struct
 	 * redo bring the selection back with it. */
 	editor_selection_t selection_undo[EDITOR_HISTORY], selection_redo[EDITOR_HISTORY];
 	int nsector_undo, nsector_redo;
-	qboolean initialized, has_map, dirty, playtesting, sector_mode;
+	qboolean initialized, has_map, dirty, playtesting, sector_mode, quit_requested;
 	uint64_t revision, compiled_revision, building_revision;
 	uint64_t compiled_model_stamp; /* the placement model files the last build was made from */
 	char name[80], status[256], source_path[MAX_OSPATH], bsp_path[MAX_OSPATH], build_name[80];
@@ -1535,6 +1561,7 @@ static void Editor_Enter (void)
 	Con_ClearNotify ();
 	IN_Deactivate (true);
 	EditorUI_SetActive (true);
+	Editor_RestorePlaytestVideo ();
 }
 static void Editor_ResetDocument (editor_map_t *next, const char *name, qboolean dirty)
 {
@@ -1760,6 +1787,75 @@ static qboolean Editor_IsPlaytestRenderSetting (const cvar_t *var)
 	return false;
 }
 
+static const editor_playtest_video_t *Editor_PlaytestVideoSetting (const char *name)
+{
+	for (size_t i = 0; i < countof (editor_playtest_video); ++i)
+		if (!strcmp (editor_playtest_video[i].name, name)) return &editor_playtest_video[i];
+	return NULL;
+}
+
+const char *Editor_PlaytestSavedCvar (const char *name)
+{
+	const editor_playtest_video_t *setting = Editor_PlaytestVideoSetting (name);
+	return setting ? setting->saved : NULL;
+}
+
+static void Editor_ClearPlaytestVideo (void)
+{
+	for (size_t i = 0; i < countof (editor_playtest_video); ++i)
+	{
+		Mem_Free (editor_playtest_video[i].saved);
+		editor_playtest_video[i].saved = NULL;
+	}
+}
+
+/* Plain playtests share the editor's window and video cvars. Apply or
+ * restore the mode in one restart without rebuilding early for FSAA. */
+static void Editor_ApplyPlaytestVideo (qboolean restore)
+{
+	cvar_t *fsaa = Cvar_FindVar ("vid_fsaa");
+	const cvarcallback_t fsaa_changed = fsaa->callback;
+	Cvar_SetCallback (fsaa, NULL);
+	for (size_t i = 0; i < countof (editor_playtest_video); ++i)
+	{
+		const editor_playtest_video_t *setting = &editor_playtest_video[i];
+		if (restore) Cvar_Set (setting->name, setting->saved);
+		else if (setting->set_default) Cvar_SetValue (setting->name, setting->value);
+	}
+	Cvar_SetCallback (fsaa, fsaa_changed);
+	VID_Restart (true);
+}
+
+static void Editor_BeginPlaytestVideo (void)
+{
+	/* A desktop resize need not have gone through the video menu. */
+	VID_SyncCvars ();
+	SDL_Window *window = VID_GetWindow ();
+	editor_playtest_has_window_position = false;
+	if (window && !(SDL_GetWindowFlags (window) & SDL_WINDOW_FULLSCREEN))
+	{
+#ifdef USE_SDL3
+		editor_playtest_has_window_position = SDL_GetWindowPosition (window, &editor_playtest_window_position[0], &editor_playtest_window_position[1]);
+#else
+		SDL_GetWindowPosition (window, &editor_playtest_window_position[0], &editor_playtest_window_position[1]);
+		editor_playtest_has_window_position = true;
+#endif
+	}
+	for (size_t i = 0; i < countof (editor_playtest_video); ++i)
+		editor_playtest_video[i].saved = q_strdup (Cvar_VariableString (editor_playtest_video[i].name));
+	Editor_ApplyPlaytestVideo (false);
+}
+
+static void Editor_RestorePlaytestVideo (void)
+{
+	if (!editor_playtest_video[0].saved) return;
+	Editor_ApplyPlaytestVideo (true);
+	SDL_Window *window = VID_GetWindow ();
+	if (editor_playtest_has_window_position && window)
+		SDL_SetWindowPosition (window, editor_playtest_window_position[0], editor_playtest_window_position[1]);
+	Editor_ClearPlaytestVideo ();
+}
+
 static qboolean Editor_WritePlaytestRenderSettings (void)
 {
 	char path[MAX_OSPATH];
@@ -1775,8 +1871,14 @@ static qboolean Editor_WritePlaytestRenderSettings (void)
 			continue;
 		const char *value = var->string;
 		char numeric[64];
+		const editor_playtest_video_t *setting = Editor_PlaytestVideoSetting (var->name);
+		if (setting && setting->set_default)
+		{
+			q_snprintf (numeric, sizeof (numeric), "%d", setting->value);
+			value = numeric;
+		}
 		/* These settings are numeric. Keep their spelling when it fits a config line. */
-		if (strlen (value) >= 256 || strpbrk (value, "\"\r\n"))
+		else if (strlen (value) >= 256 || strpbrk (value, "\"\r\n"))
 		{
 			q_snprintf (numeric, sizeof (numeric), "%.9g", var->value);
 			value = numeric;
@@ -1847,7 +1949,10 @@ static void Editor_LaunchPlaytest (void)
 	if (!SvNodeSource_SetOverride (editor.build_name, nodes, node_size)) Con_Printf ("The playtest will not have the map's nodes: out of memory\n");
 	free (nodes);
 	editor.playtesting = true;
-	EditorUI_SetActive (false); Cbuf_AddText (command); Editor_Status ("Starting playtest; press F9 to resume editing");
+	EditorUI_SetActive (false);
+	Editor_BeginPlaytestVideo ();
+	Cbuf_AddText (command);
+	Editor_Status ("Starting playtest; press F9 to resume editing");
 }
 static qboolean Editor_CreateBuildPaths (const char *data, size_t length)
 {
@@ -2312,21 +2417,29 @@ static void Editor_Action (void *ctx, editor_ui_action_t action)
 	case EDITOR_UI_UNDO: Editor_UndoRedo (false); break;
 	case EDITOR_UI_REDO: Editor_UndoRedo (true); break;
 	case EDITOR_UI_SCREENSHOT: Cbuf_AddText ("screenshot\n"); break;
+	case EDITOR_UI_QUIT: editor.quit_requested = true; break;
 	}
 }
 static const char *Editor_StatusText (void *ctx) { (void)ctx; return editor.status; }
 /* Documents, for the File menu and its dialogs. */
 static qboolean Editor_DocumentDirty (void *ctx) { (void)ctx; return editor.has_map && (editor.dirty || EditorNodeUI_Dirty ()); }
+void Editor_WindowClose (void)
+{
+	if (editor.quit_requested || !EditorScripts_CanLeave ()) return;
+	if (!Editor_DocumentDirty (NULL))
+	{
+		CL_Disconnect ();
+		Sys_Quit ();
+	}
+	if (EditorDialogs_QuitPending ()) return;
+	if (!EditorUI_IsActive () || key_dest != key_game)
+		Editor_Enter ();
+	if (EditorScripts_Active ()) EditorScripts_ShowMap ();
+	EditorUI_FocusLost ();
+	EditorDialogs_Quit ();
+}
 static const char *Editor_DocumentName (void *ctx) { (void)ctx; return editor.name; }
 static int Editor_NameOrder (const void *a, const void *b) { return q_strcasecmp ((const char *)a, (const char *)b); }
-/* Model files a node's Model can name: progs/ *.mdl and *.bsp, and maps/ *.bsp,
- * from every pack and folder of the game, once each, in order. */
-static void Editor_AddModelPath (char paths[][64], size_t *count, size_t capacity, const char *path)
-{
-	if (*count >= capacity || strlen (path) >= 64) return;
-	for (size_t i = 0; i < *count; ++i) if (!q_strcasecmp (paths[i], path)) return;
-	q_strlcpy (paths[(*count)++], path, 64);
-}
 static size_t Editor_BrushRefs (void *ctx, char names[][64], size_t capacity)
 {
 	(void)ctx;
@@ -2339,40 +2452,117 @@ static size_t Editor_BrushRefs (void *ctx, char names[][64], size_t capacity)
 	if (editor.sector_mode) return EditorSector_BrushRefs (&editor.sectors, names, capacity);
 	return EditorMap_BrushRefs (&editor.map, names, capacity);
 }
-static size_t Editor_NodeModels (void *ctx, char paths[][64], size_t capacity)
+
+static const char *const editor_model_folders[] = {"progs", "models", "characters", "parts", "maps"};
+
+static qboolean Editor_IsModelAsset (const char *path)
 {
-	(void)ctx;
-	static const struct { const char *folder, *ending; } kinds[] = {{"progs", "mdl"}, {"progs", "bsp"}, {"maps", "bsp"}};
-	size_t count = 0;
-	for (size_t k = 0; k < countof (kinds); ++k)
+	if (strpbrk (path, " \t\r\n\"\\") || strstr (path, "/.") || strstr (path, "//")) return false;
+	if (!strncmp (path, "maps/__quiver_editor_", sizeof ("maps/__quiver_editor_") - 1)) return false;
+	const char *extension = COM_FileGetExtension (path);
+	static const char *const supported[] = {"mdl", "md3", "md5mesh", "mdx", "bsp"};
+	for (size_t i = 0; i < countof (supported); ++i)
+		if (!q_strcasecmp (extension, supported[i])) return true;
+	return false;
+}
+
+static qboolean Editor_GetModelBounds (void *context, const char *path, vec3_t mins, vec3_t maxs)
+{
+	(void)context;
+	if (!path || !*path || path[0] == '/' || path[0] == '.' || strchr (path, ':') ||
+		strlen (path) >= MAX_QPATH || !Editor_IsModelAsset (path) || !COM_FileExists (path, NULL))
+		return false;
+	const qmodel_t *model = Mod_ForName (path, false);
+	if (!model) return false;
+	for (int i = 0; i < 3; ++i)
+		if (!isfinite (model->mins[i]) || !isfinite (model->maxs[i]) || model->mins[i] >= model->maxs[i])
+			return false;
+	VectorCopy (model->mins, mins);
+	VectorCopy (model->maxs, maxs);
+	return true;
+}
+
+static uint32_t Editor_ModelPathHash (const void *path) { return COM_HashString (path); }
+
+static void Editor_AddModelAsset (hash_map_t *catalog, const char *path, const searchpath_t *search)
+{
+	editor_model_asset_t asset = {0};
+	if (q_strlcpy (asset.path, path, sizeof (asset.path)) >= sizeof (asset.path) ||
+		!Editor_IsModelAsset (path) || HashMap_Lookup (editor_model_asset_t, catalog, &asset.path)) return;
+	q_strlcpy (asset.game, search->dir, sizeof (asset.game));
+	q_strlcpy (asset.source, search->pack ? COM_SkipPath (search->pack->filename) : "Loose files", sizeof (asset.source));
+	HashMap_Insert (catalog, &asset.path, &asset);
+}
+
+static void Editor_ScanModelFolder (hash_map_t *catalog, const searchpath_t *search, const char *folder)
+{
+	char full[MAX_OSPATH];
+	if (q_snprintf (full, sizeof (full), "%s/%s", search->filename, folder) >= (int)sizeof (full)) return;
+	for (findfile_t *find = Sys_FindFirst (full, NULL); find; find = Sys_FindNext (find))
 	{
-		const size_t folder_length = strlen (kinds[k].folder), ending_length = strlen (kinds[k].ending);
-		for (searchpath_t *search = com_searchpaths; search; search = search->next)
+		char path[MAX_QPATH];
+		if (find->name[0] == '.' || strpbrk (find->name, " \t\r\n\"\\") ||
+			q_snprintf (path, sizeof (path), "%s/%s", folder, find->name) >= (int)sizeof (path)) continue;
+		if (find->attribs & FA_DIRECTORY)
+			Editor_ScanModelFolder (catalog, search, path);
+		else if (Editor_IsModelAsset (path))
 		{
-			if (search->pack)
+			char filename[MAX_OSPATH];
+			if (q_snprintf (filename, sizeof (filename), "%s/%s", search->filename, path) < (int)sizeof (filename) &&
+				(Sys_FileType (filename) & FS_ENT_FILE)) Editor_AddModelAsset (catalog, path, search);
+		}
+	}
+}
+
+static int Editor_ModelAssetOrder (const void *a, const void *b)
+{
+	const editor_model_asset_t *first = a, *second = b;
+	const int order = q_strcasecmp (first->path, second->path);
+	return order ? order : strcmp (first->path, second->path);
+}
+
+/* Visit sources in the engine's search order. A path already seen belongs
+ * to the source the engine will open when that path is placed in the map. */
+static size_t Editor_ModelAssets (void *context, editor_model_asset_t **assets)
+{
+	(void)context;
+	typedef char model_path_t[MAX_QPATH];
+	hash_map_t *catalog = HashMap_Create (model_path_t, editor_model_asset_t, Editor_ModelPathHash, NULL);
+	for (const searchpath_t *search = com_searchpaths; search; search = search->next)
+	{
+		if (!search->pack)
+		{
+			if (registered.value)
+				for (size_t i = 0; i < countof (editor_model_folders); ++i)
+					Editor_ScanModelFolder (catalog, search, editor_model_folders[i]);
+			continue;
+		}
+		for (int i = 0; i < search->pack->numfiles; ++i)
+		{
+			const char *path = search->pack->files[i].name;
+			const char *slash = strchr (path, '/');
+			if (!slash) continue;
+			for (size_t folder = 0; folder < countof (editor_model_folders); ++folder)
 			{
-				for (int i = 0; i < search->pack->numfiles; ++i)
+				const size_t length = strlen (editor_model_folders[folder]);
+				if ((size_t)(slash - path) == length && !q_strncasecmp (path, editor_model_folders[folder], length))
 				{
-					const char *file = search->pack->files[i].name; const size_t length = strlen (file);
-					if (length <= folder_length + ending_length + 2 || q_strncasecmp (file, kinds[k].folder, folder_length) || file[folder_length] != '/' ||
-						strchr (file + folder_length + 1, '/') || file[length - ending_length - 1] != '.' || q_strcasecmp (file + length - ending_length, kinds[k].ending))
-						continue;
-					Editor_AddModelPath (paths, &count, capacity, file);
+					Editor_AddModelAsset (catalog, path, search);
+					break;
 				}
-				continue;
-			}
-			char folder[MAX_OSPATH];
-			q_snprintf (folder, sizeof (folder), "%s/%s", search->filename, kinds[k].folder);
-			for (findfile_t *find = Sys_FindFirst (folder, kinds[k].ending); find; find = Sys_FindNext (find))
-			{
-				char path[MAX_OSPATH];
-				if (find->attribs & FA_DIRECTORY) continue;
-				if (q_snprintf (path, sizeof (path), "%s/%s", kinds[k].folder, find->name) >= (int)sizeof (path)) continue;
-				Editor_AddModelPath (paths, &count, capacity, path);
 			}
 		}
 	}
-	return count;
+	const size_t count = HashMap_Size (catalog);
+	*assets = count && count <= SIZE_MAX / sizeof (**assets) ? malloc (count * sizeof (**assets)) : NULL;
+	if (*assets)
+	{
+		for (size_t i = 0; i < count; ++i)
+			(*assets)[i] = *HashMap_GetValue (editor_model_asset_t, catalog, (uint32_t)i);
+		qsort (*assets, count, sizeof (**assets), Editor_ModelAssetOrder);
+	}
+	HashMap_Destroy (catalog);
+	return *assets ? count : 0;
 }
 /* Node templates: templates/<name>.node.json in the game's folders and paks
  * (editor_node_template.h). The engine's own pak has the starter ones. */
@@ -3234,6 +3424,26 @@ static void Editor_Return_f (void)
 	if (!editor.has_map) { Editor_Status ("No map is open; use editor_new"); return; }
 	Editor_Enter (); Editor_Status ("Editing source map");
 }
+qboolean Editor_OpenWorkspace (void)
+{
+	if (COM_CheckParm ("-quiver-editor-playtest"))
+		return Editor_ToggleKey (true);
+	if (editor.has_map)
+	{
+		Editor_Return_f ();
+		return true;
+	}
+	if (!Editor_NewDocument ())
+	{
+		Editor_Status ("Could not create new map");
+		return false;
+	}
+	// A fresh room can be replaced by File > Open without a save prompt.
+	editor.dirty = false;
+	Editor_Status ("New room. Open an existing map with File > Open");
+	return true;
+}
+
 qboolean Editor_ToggleKey (qboolean down)
 {
 	if (COM_CheckParm ("-quiver-editor-playtest"))
@@ -3311,7 +3521,9 @@ void Editor_Init (void)
 	adapter.document_dirty = Editor_DocumentDirty; adapter.document_name = Editor_DocumentName;
 	adapter.map_names = Editor_MapNames; adapter.recent_maps = Editor_RecentMaps;
 	adapter.document_new = Editor_DocumentNew; adapter.document_open = Editor_DocumentOpen; adapter.document_save_as = Editor_DocumentSaveAs;
-	adapter.node_models = Editor_NodeModels; adapter.node_templates = Editor_NodeTemplates;
+	adapter.model_assets = Editor_ModelAssets; adapter.model_preview_draw = EditorModelPreview_DrawBrowser;
+	adapter.model_bounds = Editor_GetModelBounds;
+	adapter.node_templates = Editor_NodeTemplates;
 	adapter.node_brush_refs = Editor_BrushRefs;
 	adapter.node_place_template = Editor_NodePlaceTemplate; adapter.node_save_template = Editor_NodeSaveTemplate;
 	adapter.sector_mode = Editor_IsSectorMode; adapter.sector_face_id = Editor_SectorFaceId;
@@ -3340,13 +3552,24 @@ qboolean Editor_ShouldRenderFrame (void)
 
 void Editor_Frame (void)
 {
+	/* Wait until the save dialog's input callback has returned before shutting down its UI. */
+	if (editor.quit_requested)
+	{
+		CL_Disconnect ();
+		Sys_Quit ();
+	}
 	EditorUI_SetScale (editor_ui_scale.value);
 	EditorMaterialAssets_BeginFrame ();
 	if (EditorUI_IsActive () && EditorScripts_Active ()) EditorScripts_Frame ();
-	else if (key_dest == key_game) EditorUI_Update ();
+	else if (key_dest == key_game)
+	{
+		EditorUI_MoveGamepadPointer (host_rawframetime);
+		EditorUI_Update ();
+	}
 	else EditorUI_CancelDrag ();
 	/* Model reload/preferences are processed before this main-thread step.
  * Reacquire exact headers here; the parallel GUI draw only reads them. */
+	EditorModelPreview_SetBrowserModel (EditorDialogs_ModelPreviewPath ());
 	EditorModelPreview_BeginFrame ();
 	if (EditorUI_IsActive () && !EditorScripts_Active ())
 	{
@@ -3384,6 +3607,8 @@ void Editor_Frame (void)
 		if (!editor.play_process) EditorScripts_DropSnapshot ();
 		return;
 	}
+	/* Keep a finished build from switching to the playtest while the save prompt is up. */
+	if (EditorDialogs_QuitPending ()) return;
 	char output[4097], error[256] = ""; size_t size = 0; uint32_t exit_code = 0;
 	editor_process_status_t result = Editor_ProcessPoll (editor.process, output, sizeof (output) - 1, &size, &exit_code, error, sizeof (error));
 	if (size)
@@ -3485,6 +3710,7 @@ qboolean EditorScripts_CanSwitchGame (void)
 }
 void Editor_Shutdown (void)
 {
+	Editor_ClearPlaytestVideo ();
 	EditorModelPreview_Clear ();
 	EditorMaterialAssets_Shutdown ();
 	if (editor.process) { Editor_ProcessCancel (editor.process); Editor_ProcessDestroy (editor.process); editor.process = NULL; }

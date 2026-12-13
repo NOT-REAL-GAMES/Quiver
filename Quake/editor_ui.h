@@ -18,7 +18,8 @@ typedef enum
 	EDITOR_UI_UNDO,
 	EDITOR_UI_REDO,
 	EDITOR_UI_SCREENSHOT,
-	EDITOR_UI_SCRIPTS
+	EDITOR_UI_SCRIPTS,
+	EDITOR_UI_QUIT
 } editor_ui_action_t;
 
 typedef enum
@@ -28,6 +29,13 @@ typedef enum
 	EDITOR_VIEW_FRONT,
 	EDITOR_VIEW_RIGHT
 } editor_ui_view_t;
+
+typedef struct
+{
+	char path[MAX_QPATH];
+	char game[MAX_QPATH];
+	char source[MAX_QPATH];
+} editor_model_asset_t;
 
 typedef struct
 {
@@ -179,10 +187,11 @@ typedef struct
 	qboolean (*document_open) (void *context, const char *name);
 	/* Fails for an existing map unless overwrite is set. */
 	qboolean (*document_save_as) (void *context, const char *name, qboolean overwrite);
-	/* For the node panels: model files a Model component can name (paths of
-	 * at most 63 characters), the node templates there are, placing one and
-	 * saving a node as one. Each optional. */
-	size_t (*node_models) (void *context, char paths[][64], size_t capacity);
+	/* The resolved model files in path order. The browser frees the array. */
+	size_t (*model_assets) (void *context, editor_model_asset_t **assets);
+	qboolean (*model_preview_draw) (cb_context_t *cbx, int left, int top, int right, int bottom);
+	qboolean (*model_bounds) (void *context, const char *path, vec3_t mins, vec3_t maxs);
+	/* The node templates there are, placing one and saving a node as one. Each optional. */
 	size_t (*node_templates) (void *context, char names[][64], size_t capacity);
 	uint32_t (*node_place_template) (void *context, const char *name, const float origin[3]);
 	qboolean (*node_save_template) (void *context, uint32_t id, const char *name);
@@ -227,8 +236,32 @@ void EditorUI_SetView (editor_ui_view_t view);
 void EditorUI_Focus (const vec3_t origin);
 qboolean EditorUI_IsActive (void);
 qboolean EditorUI_KeyEvent (int key, qboolean down);
+typedef struct
+{
+	float strafe, forward;
+	float pointer_x, pointer_y;
+	float yaw_rate, pitch_rate;
+	qboolean active;
+} editor_ui_gamepad_axes_t;
+/* Move and pointer axes are normalized. Forward is positive away from the
+ * viewer in 3D and upward in 2D. The pointer and camera rates are positive
+ * right and down. Camera rates are degrees per second. NULL releases the pad
+ * and cancels any mouse-equivalent press it owns. */
+void EditorUI_SetGamepadAxes (const editor_ui_gamepad_axes_t *axes);
+qboolean EditorUI_GamepadKey (int key, qboolean down);
+qboolean EditorUI_TrackpadMaterialsActive (void);
+qboolean EditorUI_TrackpadMaterial (qboolean apply);
+qboolean EditorUI_GamepadUsed (void);
+qboolean EditorUI_GamepadFlyReticle (void);
+qboolean EditorUI_GamepadPointerMode (void);
+void EditorUI_MoveGamepadPointer (float dt);
+/* Hand off to genuine mouse motion reported in drawable pixels. */
+void EditorUI_MouseMoved (qboolean from_gamepad);
+void EditorUI_MouseLeft (void);
 void EditorUI_Update (void);
 void EditorUI_CancelDrag (void);
+/* Drop input on window focus loss, leaving text focus for an on-screen keyboard. */
+void EditorUI_FocusLost (void);
 qboolean EditorUI_CancelKnife (void);
 /* Escape in the scene: cancels a drag in progress, or else a pending knife
  * cut. False if there was nothing to cancel. */

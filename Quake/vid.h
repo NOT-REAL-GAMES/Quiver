@@ -31,6 +31,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #define GAMMA_MAX 3.0
 
+/* Set both r_width and r_height to follow half the drawable size. */
+#define VID_RENDER_HALF (-2)
+
 // moved here for global use -- kristian
 typedef enum
 {

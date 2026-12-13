@@ -26,6 +26,12 @@ static void Pixel (float h, float v, int *x, int *y)
 	float sx, sy; EditorUI_WorldToScreen (h, v, &sx, &sy);
 	*x = (int)lroundf (sx); *y = (int)lroundf (sy);
 }
+static void MouseAtViewCenter (void)
+{
+	float viewport[4];
+	EditorUI_GetViewport (viewport);
+	Mouse ((int)(viewport[0] + viewport[2] * 0.5f), (int)(viewport[1] + viewport[3] * 0.5f));
+}
 static vec3_t ortho_vertex;
 static vec3_t ortho_target;
 static int ortho_vertex_moves, ortho_vertex_merges;
@@ -108,6 +114,288 @@ static void TestPointDrag (int key, int horizontal, int vertical, int hidden)
 	Key (K_PGUP); assert (test_point_moves == 2); ExpectNear (test_points[0][hidden], 19.25f);
 	ExpectNear (test_points[0][horizontal], 48); ExpectNear (test_points[0][vertical], 64);
 }
+static void TestControllerViewport (void)
+{
+	const double saved_time = realtime;
+	InitOrtho ();
+	EditorUI_SetView (EDITOR_VIEW_PERSPECTIVE);
+	realtime = 1.0;
+	EditorUI_Update ();
+	assert (!EditorUI_GamepadFlyReticle ());
+
+	editor_ui_gamepad_axes_t axes = {.active = true, .forward = 0.5f, .pointer_x = 0.6f, .yaw_rate = 180.0f, .pitch_rate = 90.0f};
+	EditorUI_SetGamepadAxes (&axes);
+	assert (EditorUI_GamepadFlyReticle ());
+	const int pointer_moves = test_pointer_moves;
+	realtime += 0.1;
+	EditorUI_MoveGamepadPointer (0.1f);
+	EditorUI_Update ();
+	EditorUI_Draw (NULL);
+	assert (test_pointer_moves == pointer_moves);
+	assert (camera_x > 20 && camera_y < 23 && camera_z < 85);
+	const float before_z = camera_z;
+	axes = (editor_ui_gamepad_axes_t){.active = true};
+	EditorUI_SetGamepadAxes (&axes);
+	assert (EditorUI_GamepadKey (K_DPAD_UP, true));
+	for (int i = 1; i <= 2; ++i)
+	{
+		realtime += 0.1;
+		EditorUI_Update ();
+		EditorUI_Draw (NULL);
+		ExpectNear (camera_z, before_z + 32.0f * i);
+	}
+	EditorUI_GamepadKey (K_DPAD_UP, false);
+	realtime += 0.1;
+	EditorUI_Update ();
+	EditorUI_Draw (NULL);
+	ExpectNear (camera_z, before_z + 64.0f);
+	assert (EditorUI_GamepadKey (K_DPAD_DOWN, true));
+	for (int i = 1; i <= 2; ++i)
+	{
+		realtime += 0.1;
+		EditorUI_Update ();
+		EditorUI_Draw (NULL);
+		ExpectNear (camera_z, before_z + 64.0f - 32.0f * i);
+	}
+	EditorUI_GamepadKey (K_DPAD_DOWN, false);
+	realtime += 0.1;
+	EditorUI_Update ();
+	EditorUI_Draw (NULL);
+	ExpectNear (camera_z, before_z);
+
+	/* The File menu gets the D-pad even while the camera has stick input. */
+	assert (EditorUI_GamepadKey (K_YBUTTON, true));
+	assert (!EditorUI_GamepadFlyReticle ());
+	assert (EditorUI_GamepadKey (K_DPAD_UP, true));
+	const float before_x = camera_x;
+	axes.forward = 1.0f;
+	EditorUI_SetGamepadAxes (&axes);
+	realtime += 0.1;
+	EditorUI_Update ();
+	EditorUI_Draw (NULL);
+	ExpectNear (camera_x, before_x);
+	ExpectNear (camera_z, before_z);
+	assert (EditorUI_GamepadKey (K_BBUTTON, true));
+	assert (!EditorControls_BlocksEditor () && EditorUI_GamepadFlyReticle ());
+	axes.forward = 0.0f;
+	EditorUI_SetGamepadAxes (&axes);
+	realtime += 0.1;
+	EditorUI_Update ();
+	EditorUI_Draw (NULL);
+	ExpectNear (camera_z, before_z);
+	EditorUI_GamepadKey (K_DPAD_UP, false);
+	/* Opening the menu disarms a direction that was already held in the scene. */
+	assert (EditorUI_GamepadKey (K_DPAD_DOWN, true));
+	assert (EditorUI_GamepadKey (K_YBUTTON, true));
+	EditorUI_Update ();
+	assert (EditorUI_GamepadKey (K_BBUTTON, true));
+	realtime += 0.1;
+	EditorUI_Update ();
+	EditorUI_Draw (NULL);
+	ExpectNear (camera_z, before_z);
+	EditorUI_GamepadKey (K_DPAD_DOWN, false);
+	Mouse (mouse_x + 1, mouse_y);
+	assert (!EditorUI_GamepadFlyReticle () && EditorUI_GamepadUsed ());
+	EditorUI_SetGamepadAxes (&axes);
+	assert (EditorUI_GamepadFlyReticle ());
+	EditorUI_FocusLost ();
+	assert (!EditorUI_GamepadFlyReticle ());
+
+	/* Pressing B during a stick-driven box drag, or losing the pad, discards the preview. */
+	InitOrtho ();
+	EditorUI_SetView (EDITOR_VIEW_TOP);
+	MouseAtViewCenter ();
+	float before_zoom_x, zoom_x, screen_y;
+	EditorUI_WorldToScreen (27, 23, &before_zoom_x, &screen_y);
+	assert (EditorUI_GamepadKey (K_DPAD_UP, true));
+	realtime += 0.1;
+	EditorUI_Update ();
+	EditorUI_GamepadKey (K_DPAD_UP, false);
+	EditorUI_WorldToScreen (27, 23, &zoom_x, &screen_y);
+	assert (zoom_x > before_zoom_x);
+	assert (EditorUI_GamepadKey (K_DPAD_DOWN, true));
+	realtime += 0.1;
+	EditorUI_Update ();
+	EditorUI_GamepadKey (K_DPAD_DOWN, false);
+	EditorUI_WorldToScreen (27, 23, &zoom_x, &screen_y);
+	ExpectNear (zoom_x, before_zoom_x);
+
+	assert (EditorActions_Run (EditorActions_Find ("tool.box")));
+	assert (EditorUI_GamepadKey (K_RTHUMB, true));
+	assert (EditorUI_GamepadPointerMode () && !EditorUI_GamepadFlyReticle ());
+	for (int i = 0; i < 3; ++i)
+	{
+		MouseAtViewCenter ();
+		axes = (editor_ui_gamepad_axes_t){.active = true};
+		EditorUI_SetGamepadAxes (&axes);
+		axes.pointer_x = 0.6f;
+		axes.pointer_y = -0.6f;
+		EditorUI_SetGamepadAxes (&axes);
+		assert (EditorUI_GamepadKey (K_ABUTTON, true));
+		axes.strafe = 1.0f; /* Camera input pauses during the drag. */
+		EditorUI_SetGamepadAxes (&axes);
+		realtime += 0.1;
+		EditorUI_MoveGamepadPointer (0.1f);
+		EditorUI_Update ();
+		if (i == 0) assert (EditorUI_GamepadKey (K_BBUTTON, true));
+		if (i == 1) EditorUI_SetGamepadAxes (NULL);
+		EditorUI_GamepadKey (K_ABUTTON, false);
+		assert (count == (i == 2));
+	}
+	ExpectNear (brush_mins[0], 16.0f); ExpectNear (brush_mins[1], 16.0f);
+	ExpectNear (brush_maxs[0], 48.0f); ExpectNear (brush_maxs[1], 64.0f);
+
+	/* R2 picks the Fly reticle even with the real mouse over the menu bar. */
+	InitOrtho ();
+	editor_ui_adapter_t api = *EditorUI_Adapter ();
+	api.sector_move_face = MoveFace;
+	EditorUI_SetAdapter (&api);
+	EditorUI_SetView (EDITOR_VIEW_PERSPECTIVE);
+	count = 2;
+	coincident_faces = true;
+	ResetFaceCycling ();
+	Mouse (16, 16);
+	assert (EditorUI_GamepadKey (K_RTRIGGER, true));
+	Mouse (mouse_x + 1, mouse_y);
+	assert (EditorUI_GamepadFlyReticle ());
+	EditorUI_GamepadKey (K_RTRIGGER, false);
+	assert (selected == 0);
+	MouseAtViewCenter ();
+	assert (EditorUI_GamepadKey (K_RTHUMB, true));
+	axes = (editor_ui_gamepad_axes_t){.active = true};
+	EditorUI_SetGamepadAxes (&axes);
+	axes.pointer_y = -0.8f;
+	EditorUI_SetGamepadAxes (&axes);
+	assert (EditorUI_GamepadKey (K_ABUTTON, true));
+	realtime += 0.1;
+	EditorUI_MoveGamepadPointer (0.1f);
+	EditorUI_Update ();
+	const int face_moves_before = face_moves;
+	EditorUI_GamepadKey (K_ABUTTON, false);
+	assert (face_moves == face_moves_before + 1);
+	coincident_faces = false;
+
+	EditorUI_SetActive (false);
+	realtime = saved_time;
+}
+
+static void TestControllerSharedPointer (void)
+{
+	const double saved_time = realtime;
+	InitOrtho ();
+	EditorUI_SetView (EDITOR_VIEW_TOP);
+	realtime = 1.0;
+	test_point_count = 1;
+	const vec3_t position = {80.0f, 96.0f, 37.0f};
+	VectorCopy (position, test_points[0]);
+	int x, y;
+	Pixel (position[0], position[1], &x, &y);
+	Mouse (x, y);
+
+	const editor_ui_gamepad_axes_t neutral = {.active = true};
+	const editor_ui_gamepad_axes_t tilt = {.active = true, .pointer_x = 0.6f};
+	const int travel = (int)lroundf (36.0f * EditorUI_Scale ());
+	int moves = test_pointer_moves;
+	EditorUI_SetGamepadAxes (&tilt);
+	assert (EditorUI_GamepadKey (K_RTHUMB, true));
+	assert (EditorUI_GamepadPointerMode ());
+	EditorUI_MoveGamepadPointer (0.1f);
+	assert (test_pointer_moves == moves && mouse_x == x && mouse_y == y);
+
+	/* A picks at the native pointer and follows physical mouse motion. */
+	assert (EditorUI_GamepadKey (K_ABUTTON, true));
+	assert (test_point_selected == 0);
+	Mouse (x + 32, y - 16);
+	EditorUI_GamepadKey (K_ABUTTON, false);
+	assert (test_point_moves == 1);
+	ExpectNear (test_points[0][0], 112.0f);
+	ExpectNear (test_points[0][1], 112.0f);
+
+	/* A fresh tilt moves the same pointer from its current position. */
+	test_point_selected = -1;
+	EditorUI_SetGamepadAxes (&neutral);
+	EditorUI_SetGamepadAxes (&tilt);
+	assert (EditorUI_GamepadKey (K_ABUTTON, true));
+	assert (test_point_selected == 0);
+	realtime += 0.1;
+	EditorUI_MoveGamepadPointer (0.1f);
+	++moves;
+	assert (test_pointer_moves == moves && mouse_x == x + 32 + travel && mouse_y == y - 16);
+	EditorUI_Update ();
+	EditorUI_GamepadKey (K_ABUTTON, false);
+	assert (test_point_moves == 2);
+	ExpectNear (test_points[0][0], 144.0f);
+	ExpectNear (test_points[0][1], 112.0f);
+
+	/* The stick leaves the pointer alone while it is outside the window. A
+	 * press outside the window cannot select at the last known position. */
+	Pixel (test_points[0][0], test_points[0][1], &x, &y);
+	Mouse (x, y);
+	test_point_selected = -1;
+	test_mouse_focused = false;
+	EditorUI_MouseLeft ();
+	EditorUI_SetGamepadAxes (&neutral);
+	EditorUI_SetGamepadAxes (&tilt);
+	EditorUI_MoveGamepadPointer (0.1f);
+	assert (test_pointer_moves == moves && mouse_x == x && mouse_y == y);
+	assert (EditorUI_GamepadKey (K_ABUTTON, true));
+	assert (test_point_selected == -1 && test_point_moves == 2);
+	Mouse (x, y);
+	EditorUI_GamepadKey (K_ABUTTON, false);
+	assert (test_point_selected == -1 && test_point_moves == 2);
+	assert (EditorUI_GamepadKey (K_ABUTTON, true));
+	EditorUI_GamepadKey (K_ABUTTON, false);
+	assert (test_point_selected == 0);
+
+	/* Position the pointer with the stick, then click the target with the mouse. */
+	test_point_selected = -1;
+	Mouse (x - travel, y);
+	EditorUI_SetGamepadAxes (&neutral);
+	EditorUI_SetGamepadAxes (&tilt);
+	EditorUI_MoveGamepadPointer (0.1f);
+	assert (test_pointer_moves == moves + 1 && mouse_x == x && mouse_y == y);
+	Click (K_MOUSE1, true);
+	Click (K_MOUSE1, false);
+	assert (test_point_selected == 0 && test_point_moves == 2);
+
+	EditorUI_SetActive (false);
+	realtime = saved_time;
+}
+
+static void TestControllerClickCapture (int owner, int other)
+{
+	InitOrtho ();
+	EditorUI_SetView (EDITOR_VIEW_TOP);
+	const vec3_t position = {80.0f, 96.0f, 37.0f};
+	test_point_count = 1;
+	VectorCopy (position, test_points[0]);
+	int x, y;
+	Pixel (position[0], position[1], &x, &y);
+	Mouse (x, y);
+	assert (EditorUI_GamepadKey (K_RTHUMB, true));
+	EditorUI_GamepadKey (K_RTHUMB, false);
+	assert (EditorUI_GamepadPointerMode ());
+
+	/* The first button picks under the OS pointer and owns the drag. */
+	assert (EditorUI_GamepadKey (owner, true));
+	assert (test_point_selected == 0);
+	assert (EditorUI_GamepadKey (other, true));
+	Mouse (x + 16, y);
+	EditorUI_GamepadKey (other, false);
+	assert (test_point_moves == 0);
+	Mouse (x + 32, y - 16);
+	assert (EditorUI_GamepadKey (other, true));
+	EditorUI_GamepadKey (owner, false);
+	assert (test_point_moves == 1);
+	Mouse (x + 64, y - 32);
+	EditorUI_GamepadKey (other, false);
+	assert (test_point_moves == 1);
+	ExpectNear (test_points[0][0], 112.0f);
+	ExpectNear (test_points[0][1], 112.0f);
+	ExpectNear (test_points[0][2], 37.0f);
+	EditorUI_SetActive (false);
+}
+
 static void TestSectorMove (int key, int horizontal, int vertical, int hidden)
 {
 	InitOrtho (); View (key); count = 1; selected = -1; test_point_count = 0;
@@ -189,7 +477,9 @@ static float InfoGrid (void)
 	const char *at = strstr (info, "GRID "); assert (at && sscanf (at + 5, "%f", &grid) == 1);
 	return grid;
 }
-/* [ and ] halve and double the grid that positions snap to. */
+static void Pad (int key);
+
+/* The keyboard and D-pad adjust the same snap grid. */
 static void TestGrid (void)
 {
 	InitOrtho (); View ('1'); count = 1; selected = -1; test_point_count = 0;
@@ -204,6 +494,8 @@ static void TestGrid (void)
 	assert (abs (fine + strong - (across / 16 - 1)) <= 1 && abs (strong - (across / 64 - 1)) <= 1 && strong >= 3);
 	Key (K_PGDN); /* a nudge is not a grid change */
 	assert (InfoGrid () == 16);
+	Pad (K_DPAD_RIGHT); assert (InfoGrid () == 32 && !strcmp (EditorUI_GetStatus (), "Grid 32"));
+	Pad (K_DPAD_LEFT); assert (InfoGrid () == 16);
 	Key ('['); assert (InfoGrid () == 8 && !strcmp (EditorUI_GetStatus (), "Grid 8"));
 	/* An 8-unit grid would be too dense to draw at this zoom; every other line is shown. */
 	grid_lines = grid_strong_lines = 0; EditorUI_Draw (NULL); assert (grid_lines == fine && grid_strong_lines == strong);
@@ -226,10 +518,12 @@ static void TestGrid (void)
 	/* Down to one unit and no further. */
 	Key ('['); Key ('['); Key ('['); assert (InfoGrid () == 1 && !EditorActions_Enabled (smaller) && EditorActions_Enabled (larger));
 	EditorUI_KeyEvent ('[', true); EditorUI_KeyEvent ('[', false); assert (InfoGrid () == 1);
+	Pad (K_DPAD_LEFT); assert (InfoGrid () == 1);
 	/* Up to 256 and no further. */
 	for (int i = 0; i < 8; ++i) Key (']');
 	assert (InfoGrid () == 256 && EditorActions_Enabled (smaller) && !EditorActions_Enabled (larger) && !strcmp (EditorUI_GetStatus (), "Grid 256"));
 	EditorUI_KeyEvent (']', true); EditorUI_KeyEvent (']', false); assert (InfoGrid () == 256);
+	Pad (K_DPAD_RIGHT); assert (InfoGrid () == 256);
 	/* A grid of 64 or more has no stronger lines; at 256 the scene is narrower than two steps. */
 	grid_lines = grid_strong_lines = 0; EditorUI_Draw (NULL); assert (grid_lines <= across / 256 && !grid_strong_lines);
 	Key ('['); Key ('['); assert (InfoGrid () == 64);
@@ -238,10 +532,13 @@ static void TestGrid (void)
 	 * a change of view or document. Ctrl and Shift with the keys are not grid commands. */
 	count = 1; selected = -1; for (int i = 0; i < 3; ++i) { brush_mins[i] = 0; brush_maxs[i] = 64; }
 	Pixel (32, 32, &x, &y); Mouse (x, y); Click (K_MOUSE1, true); Mouse (x + 70, y); Key ('['); assert (InfoGrid () == 64);
+	Pad (K_DPAD_RIGHT); assert (InfoGrid () == 64);
 	Click (K_MOUSE1, false); ExpectNear (brush_mins[0], 64);
 	Click (K_CTRL, true); EditorUI_KeyEvent ('[', true); EditorUI_KeyEvent ('[', false); Click (K_CTRL, false); assert (InfoGrid () == 64);
 	View ('2'); assert (InfoGrid () == 64); View ('4');
 	assert (InfoGrid () == 64); /* shown in the 3D view too */
+	Pad (K_DPAD_RIGHT); assert (InfoGrid () == 128);
+	Pad (K_DPAD_LEFT); assert (InfoGrid () == 64);
 	const vec3_t origin = {0, 0, 0}; EditorUI_Focus (origin); View ('1'); assert (InfoGrid () == 64);
 	Key ('['); Key ('['); assert (InfoGrid () == 16);
 }
@@ -288,7 +585,11 @@ static void TestToolbar (void)
 	/* A press on the toolbar followed by release over the canvas must not
 	 * start a scene drag or activate a button released outside its bounds. */
 	count = 0; selected = -1;
-	Mouse (1237, 12); Click (K_MOUSE1, true); Mouse (640, 368); Click (K_MOUSE1, false);
+	Mouse (1237, 12); Click (K_MOUSE1, true);
+	const editor_ui_gamepad_axes_t axes = {.active = true};
+	EditorUI_SetGamepadAxes (&axes);
+	assert (EditorControls_PointerCaptured () && !EditorUI_GamepadFlyReticle ());
+	Mouse (640, 368); Click (K_MOUSE1, false);
 	assert (EditorUI_GetView () == EDITOR_VIEW_TOP && count == 0);
 	/* Right and middle button captures over the bar must not pan the view or
 	 * leave a stuck pan when released over the canvas. */
@@ -698,9 +999,9 @@ static void TestShell (void)
 /* File commands. The fake session below records what the dialogs ask of it. */
 static struct
 {
-	qboolean dirty, save_fails;
+	qboolean dirty, save_fails, save_as_still_dirty, quit_dirty;
 	char name[80], opened[80], saved[80];
-	int news, opens, saves, save_as, overwrites;
+	int news, opens, saves, save_as, overwrites, quits;
 	const char *maps[8], *recent[4];
 	size_t map_count, recent_count;
 } doc;
@@ -717,12 +1018,13 @@ static qboolean DocSaveAs (void *ctx, const char *name, qboolean overwrite)
 {
 	(void)ctx; ++doc.save_as; doc.overwrites += overwrite;
 	if (doc.save_fails) return false;
-	q_strlcpy (doc.saved, name, sizeof (doc.saved)); q_strlcpy (doc.name, name, sizeof (doc.name)); doc.dirty = false; return true;
+	q_strlcpy (doc.saved, name, sizeof (doc.saved)); q_strlcpy (doc.name, name, sizeof (doc.name)); doc.dirty = doc.save_as_still_dirty; return true;
 }
 static void DocAction (void *ctx, editor_ui_action_t action)
 {
 	(void)ctx;
 	if (action == EDITOR_UI_SAVE) { ++doc.saves; if (!doc.save_fails) doc.dirty = false; }
+	if (action == EDITOR_UI_QUIT) { ++doc.quits; doc.quit_dirty = doc.dirty; }
 }
 static void InitDocuments (void)
 {
@@ -858,6 +1160,154 @@ static void TestFileCommands (void)
 	DrawShell (); assert (Shown ("Unsaved changes") && !Shown ("Open map") && !Shown ("Save map as") && doc.saves == saves && doc.opens == 5);
 	/* The prompt is still the one for New: Discard makes a new map. */
 	Press (PROMPT_SECOND, PROMPT_Y); assert (doc.news == news + 1 && doc.opens == 5 && !EditorControls_BlocksEditor ());
+	EditorControls_SetChrome (&legacy_chrome); EditorUI_SetActive (false);
+}
+static void TestQuitWithUnsavedChanges (void)
+{
+	EditorControls_SetChrome (NULL); glwidth = 1280; glheight = 720; EditorUI_SetScale (0);
+	InitDocuments ();
+	EditorDialogs_Quit ();
+	assert (!EditorControls_BlocksEditor () && doc.quits == 1 && !doc.quit_dirty && !doc.saves);
+
+	q_strlcpy (doc.name, "alpha", sizeof (doc.name)); doc.dirty = true;
+	EditorDialogs_Quit (); EditorDialogs_Quit ();
+	DrawShell ();
+	assert (Shown ("Unsaved changes") && Shown ("Save changes to alpha before quitting?") &&
+		Shown ("Save") && Shown ("Discard") && Shown ("Cancel"));
+	assert (EditorControls_BlocksEditor () && doc.quits == 1 && !doc.saves);
+	Key (K_ENTER); /* Cancel is the safe default. */
+	assert (!EditorControls_BlocksEditor () && doc.quits == 1 && !doc.saves && doc.dirty);
+	EditorDialogs_Quit (); Escape ();
+	Chord ('s', false); /* An ordinary save must not resume a cancelled quit. */
+	assert (!EditorControls_BlocksEditor () && doc.quits == 1 && doc.saves == 1 && !doc.dirty);
+
+	doc.dirty = true;
+	Chord ('n', false); /* The window close replaces a pending New action. */
+	EditorDialogs_Quit (); Press (PROMPT_SECOND, PROMPT_Y);
+	assert (!EditorControls_BlocksEditor () && doc.quits == 2 && doc.quit_dirty && doc.saves == 1 && !doc.news);
+
+	doc.save_fails = true;
+	EditorDialogs_Quit (); Press (PROMPT_FIRST, PROMPT_Y);
+	assert (EditorControls_BlocksEditor () && doc.quits == 2 && doc.saves == 2 && doc.dirty);
+	DrawShell (); assert (Shown ("Could not save all changes. Try again or cancel."));
+	doc.save_fails = false;
+	Press (PROMPT_FIRST, PROMPT_Y);
+	assert (!EditorControls_BlocksEditor () && doc.quits == 3 && !doc.quit_dirty && doc.saves == 3);
+
+	doc.name[0] = 0; doc.dirty = true;
+	EditorDialogs_Quit (); DrawShell ();
+	assert (Shown ("Save changes to this new map before quitting?"));
+	Press (PROMPT_FIRST, PROMPT_Y);
+	assert (EditorControls_WantsText () && EditorControls_TextInput ("cancelled"));
+	Press (FILE_CANCEL, FILE_BUTTON_Y);
+	assert (!EditorControls_BlocksEditor () && doc.quits == 3 && !doc.save_as && doc.dirty);
+	Chord ('s', false);
+	assert (EditorControls_WantsText () && EditorControls_TextInput ("ordinary")); Key (K_ENTER);
+	assert (!EditorControls_BlocksEditor () && doc.quits == 3 && doc.save_as == 1 && !doc.dirty);
+
+	doc.name[0] = 0; doc.dirty = true;
+	Chord ('s', false);
+	assert (EditorControls_WantsText () && EditorControls_TextInput ("resume"));
+	EditorDialogs_Quit (); EditorDialogs_Quit (); /* Keep a Save As already in progress. */
+	assert (EditorControls_WantsText () && doc.quits == 3);
+	doc.save_fails = true;
+	Key (K_ENTER);
+	assert (EditorControls_BlocksEditor () && doc.quits == 3 && doc.save_as == 2 && doc.dirty);
+	doc.save_fails = false; doc.save_as_still_dirty = true;
+	Key (K_ENTER);
+	assert (EditorControls_BlocksEditor () && doc.quits == 3 && doc.save_as == 3 && doc.dirty);
+	doc.save_as_still_dirty = false;
+	Key (K_ENTER);
+	assert (!EditorControls_BlocksEditor () && doc.quits == 4 && !doc.quit_dirty && doc.save_as == 4 && !strcmp (doc.saved, "resume"));
+	EditorControls_SetChrome (&legacy_chrome); EditorUI_SetActive (false);
+}
+static void Pad (int key)
+{
+	assert (EditorUI_GamepadKey (key, true));
+	EditorUI_GamepadKey (key, false);
+	EditorUI_Update ();
+}
+static void TestControllerShell (void)
+{
+	EditorControls_SetChrome (NULL); glwidth = 1280; glheight = 720; EditorUI_SetScale (0);
+	InitDocuments ();
+	q_strlcpy (doc.name, "alpha", sizeof (doc.name));
+	assert (!EditorControls_GamepadKey (K_ABUTTON, true));
+	/* A pointer parked over a dropdown item must not change controller focus. */
+	Mouse (20, 78);
+	Pad (K_YBUTTON); DrawShell ();
+	assert (Shown ("Save As...") && Shown ("D-pad Navigate   A Select   B Back   LB/RB Focus"));
+	Pad (K_DPAD_DOWN); Pad (K_ABUTTON); DrawShell ();
+	assert (Shown ("Open map") && EditorControls_BlocksEditor () && !EditorControls_WantsText ());
+	Pad (K_DPAD_DOWN); /* from alpha to beta */
+	Pad (K_RSHOULDER); Pad (K_RSHOULDER); Pad (K_LSHOULDER); /* list, Open, Cancel, Open */
+	Pad (K_ABUTTON);
+	assert (!EditorControls_BlocksEditor () && doc.opens == 1 && !strcmp (doc.opened, "beta"));
+	const float grid = InfoGrid ();
+	Pad (K_YBUTTON); Pad (K_DPAD_RIGHT); Pad (K_DPAD_LEFT); Pad (K_DPAD_LEFT);
+	assert (InfoGrid () == grid);
+	Pad (K_ABUTTON);
+	assert (EditorControls_BlocksEditor () && EditorControls_WantsText ()); /* Help > Command Palette */
+	DrawShell (); assert (Shown ("Deck keyboard Steam+X   A Confirm   B Cancel"));
+	Pad (K_BBUTTON);
+	assert (!EditorControls_BlocksEditor ());
+	/* A pointer that actually moved can still choose an item. */
+	Mouse (600, 364); Pad (K_YBUTTON); Mouse (20, 78); Pad (K_ABUTTON);
+	assert (!EditorControls_BlocksEditor () && doc.saves == 1);
+
+	/* A controller can open a scene menu in Pointer mode, then use its focus. */
+	InitOrtho (); View ('1');
+	MouseAtViewCenter ();
+	assert (EditorUI_GamepadKey (K_RTHUMB, true));
+	Pad (K_LTRIGGER);
+	assert (EditorControls_BlocksEditor ());
+	assert (EditorUI_GamepadKey (K_DPAD_DOWN, true));
+	assert (EditorUI_GamepadKey (K_ABUTTON, true));
+	EditorUI_GamepadKey (K_ABUTTON, false);
+	assert (!EditorControls_BlocksEditor () && test_point_count == 1);
+	ExpectNear (test_points[0][0], 16); ExpectNear (test_points[0][1], 16);
+	EditorControls_SetChrome (&legacy_chrome); EditorUI_SetActive (false);
+}
+static void PadFileItem (int row)
+{
+	Pad (K_YBUTTON);
+	for (int i = 0; i < row; ++i) Pad (K_DPAD_DOWN);
+	Pad (K_ABUTTON);
+}
+static void TestControllerDocuments (void)
+{
+	EditorControls_SetChrome (NULL); glwidth = 1280; glheight = 720; EditorUI_SetScale (0);
+	InitDocuments (); doc.dirty = true;
+	Pad (K_RTHUMB);
+	PadFileItem (2);
+	assert (EditorControls_WantsText () && EditorControls_TextInput ("cancelled"));
+	Mouse (FILE_CANCEL, FILE_BUTTON_Y);
+	assert (EditorUI_GamepadKey (K_RTRIGGER, true));
+	Pad (K_ABUTTON);
+	assert (EditorControls_BlocksEditor () && doc.save_as == 0);
+	EditorUI_GamepadKey (K_RTRIGGER, false);
+	assert (!EditorControls_BlocksEditor () && doc.save_as == 0 && doc.dirty);
+
+	PadFileItem (2); /* Save from an unnamed document opens Save As. */
+	assert (EditorControls_WantsText () && EditorControls_TextInput ("walk"));
+	EditorUI_FocusLost ();
+	assert (EditorControls_WantsText () && EditorControls_TextInput ("through"));
+	Mouse (FILE_CANCEL, FILE_BUTTON_Y); /* A still confirms the focused text. */
+	Pad (K_ABUTTON);
+	assert (!EditorControls_BlocksEditor () && doc.save_as == 1 && !strcmp (doc.saved, "walkthrough"));
+	/* Open chooses the saved map again from the list. */
+	doc.maps[doc.map_count++] = "walkthrough";
+	PadFileItem (1); Pad (K_ABUTTON);
+	assert (!EditorControls_BlocksEditor () && doc.opens == 1 && !strcmp (doc.opened, "walkthrough"));
+	/* Choose another existing name. A defaults to Cancel in the replace prompt. */
+	PadFileItem (3); Pad (K_RSHOULDER); Pad (K_DPAD_UP); Pad (K_ABUTTON); DrawShell ();
+	assert (Shown ("Replace the existing map gamma?") && doc.save_as == 1 && doc.overwrites == 0);
+	Pad (K_ABUTTON); DrawShell ();
+	assert (Shown ("Save map as") && !Shown ("Replace map") && doc.save_as == 1);
+	Pad (K_ABUTTON); Pad (K_BBUTTON); DrawShell ();
+	assert (Shown ("Save map as") && !Shown ("Replace map") && doc.save_as == 1);
+	Pad (K_ABUTTON); Pad (K_RSHOULDER); Pad (K_ABUTTON);
+	assert (!EditorControls_BlocksEditor () && doc.save_as == 2 && doc.overwrites == 1 && !strcmp (doc.saved, "gamma"));
 	EditorControls_SetChrome (&legacy_chrome); EditorUI_SetActive (false);
 }
 /* The command palette and the shortcut list, both built from the registry. */
@@ -1046,6 +1496,59 @@ static void TestInspector (void)
 	assert (!strcmp (inspector_script, "scripts/brush.qs") && inspector_script_changes == 2);
 	EditorUI_SetActive (false); inspector_test_enabled = false; glwidth = 640; glheight = 480;
 }
+static void TestControllerInspector (void)
+{
+	const double saved_time = realtime;
+	glwidth = 1280; glheight = 720; inspector_test_enabled = true;
+	InitOrtho (); View ('1'); count = 1; selected = 0; test_prop_type = 0;
+	inspector_script[0] = 0; inspector_script_changes = 0;
+	realtime = 1.0; EditorUI_Update ();
+	float viewport[4]; EditorUI_GetViewport (viewport);
+	MouseAtViewCenter ();
+	assert (EditorUI_GamepadKey (K_RTHUMB, true));
+	const float travel = 600.0f * EditorUI_Scale ();
+	const editor_ui_gamepad_axes_t axes = {.active = true,
+		.pointer_x = (1100 - (viewport[0] + viewport[2] * 0.5f)) / travel,
+		.pointer_y = (112 - (viewport[1] + viewport[3] * 0.5f)) / travel};
+	const editor_ui_gamepad_axes_t neutral = {.active = true};
+	EditorUI_SetGamepadAxes (&neutral);
+	EditorUI_SetGamepadAxes (&axes);
+	for (int i = 0; i < 10; ++i)
+	{
+		realtime += 0.1;
+		EditorUI_MoveGamepadPointer (0.1f);
+		EditorUI_Update ();
+	}
+	EditorUI_SetGamepadAxes (&neutral);
+	assert (EditorUI_GamepadKey (K_ABUTTON, true)); EditorUI_GamepadKey (K_ABUTTON, false);
+	assert (EditorControls_WantsText () && EditorControls_TextInput ("scripts/"));
+	EditorUI_FocusLost ();
+	Mouse (20, 20);
+	assert (EditorControls_WantsText () && EditorControls_TextInput ("pad.qs"));
+	assert (EditorUI_GamepadKey (K_ABUTTON, true)); EditorUI_GamepadKey (K_ABUTTON, false);
+	assert (!EditorControls_WantsText () && inspector_script_changes == 1 && !strcmp (inspector_script, "scripts/pad.qs"));
+	Mouse (1100, 112);
+	assert (EditorUI_GamepadKey (K_ABUTTON, true)); EditorUI_GamepadKey (K_ABUTTON, false);
+	assert (EditorControls_WantsText () && EditorControls_TextInput ("cancelled"));
+	assert (EditorUI_GamepadKey (K_BBUTTON, true)); EditorUI_GamepadKey (K_BBUTTON, false);
+	assert (!EditorControls_WantsText () && inspector_script_changes == 1 && !strcmp (inspector_script, "scripts/pad.qs"));
+	/* Over the Inspector, each D-pad direction belongs to the panel. */
+	float before_zoom_x, zoom_x, y;
+	EditorUI_WorldToScreen (27, 23, &before_zoom_x, &y);
+	assert (EditorUI_GamepadKey (K_DPAD_DOWN, true));
+	realtime += 0.1;
+	EditorUI_Update ();
+	EditorUI_GamepadKey (K_DPAD_DOWN, false);
+	EditorUI_WorldToScreen (27, 23, &zoom_x, &y);
+	ExpectNear (zoom_x, before_zoom_x);
+	assert (EditorUI_GamepadKey (K_DPAD_UP, true));
+	realtime += 0.1;
+	EditorUI_Update ();
+	EditorUI_GamepadKey (K_DPAD_UP, false);
+	EditorUI_WorldToScreen (27, 23, &zoom_x, &y);
+	ExpectNear (zoom_x, before_zoom_x);
+	EditorUI_SetActive (false); inspector_test_enabled = false; realtime = saved_time;
+}
 /* Node markers: a click on one selects the node and unselects the map, a
  * drag moves its Transform origin (marking the node document changed), the
  * nearer of a marker and a point entity wins, and Ctrl+click toggles. */
@@ -1119,6 +1622,10 @@ int main (int argc, char **argv)
 	if (argc == 3 && !strcmp (argv[1], "--write-shortcuts")) return ShortcutDocumentFile (argv[2], true);
 	if (argc == 3 && !strcmp (argv[1], "--check-shortcuts") && ShortcutDocumentFile (argv[2], false)) return 1;
 	TestViewCycleAndProjection ();
+	TestControllerViewport ();
+	TestControllerSharedPointer ();
+	TestControllerClickCapture (K_ABUTTON, K_RTRIGGER);
+	TestControllerClickCapture (K_RTRIGGER, K_ABUTTON);
 	TestPointDrag ('1', 0, 1, 2); TestPointDrag ('2', 0, 2, 1); TestPointDrag ('3', 1, 2, 0);
 	TestSectorMove ('1', 0, 1, 2); TestSectorMove ('2', 0, 2, 1); TestSectorMove ('3', 1, 2, 0);
 	TestSectorResize ('1', 0, 1, 2); TestSectorResize ('2', 0, 2, 1); TestSectorResize ('3', 1, 2, 0);
@@ -1136,9 +1643,13 @@ int main (int argc, char **argv)
 	TestActionRegistry ();
 	TestShell ();
 	TestFileCommands ();
+	TestQuitWithUnsavedChanges ();
+	TestControllerShell ();
+	TestControllerDocuments ();
 	TestPaletteAndShortcuts ();
 	TestPanZoomOddResolution ();
 	TestInspector ();
+	TestControllerInspector ();
 	TestNodeDelete ();
 	TestNodeMarkers ('1', 0, 1, 2); TestNodeMarkers ('2', 0, 2, 1); TestNodeMarkers ('3', 1, 2, 0);
 	puts ("orthographic viewport interaction tests passed");

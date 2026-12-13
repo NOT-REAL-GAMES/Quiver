@@ -113,12 +113,12 @@ static qmodel_t *SV_NodeLoader_Brush (const char *ref)
  * bounds of the model it names (or, without one, of the model the entity
  * shows, if that is not a brush model), the NodeGeometry's brush model, the
  * entity's own box, or the default. */
-static void SV_NodeLoader_Box (node_body_t *b, const edict_t *ent, const node_model_t *model, const node_geometry_t *geometry)
+static void SV_NodeLoader_Box (node_body_t *b, const edict_t *ent, const node_model_t *model, const node_geometry_t *geometry, float scale)
 {
 	if (model && SV_NodeLoader_BoxOK (model->mins, model->maxs))
 	{
-		VectorCopy (model->mins, b->mins);
-		VectorCopy (model->maxs, b->maxs);
+		VectorScale (model->mins, scale, b->mins);
+		VectorScale (model->maxs, scale, b->maxs);
 		return;
 	}
 	int index = model ? SV_NodeLoader_ModelIndex (PR_GetString (model->path)) : 0;
@@ -127,8 +127,9 @@ static void SV_NodeLoader_Box (node_body_t *b, const edict_t *ent, const node_mo
 		index = (int)ent->v.modelindex;
 	if (index > 0 && SV_NodeLoader_BoxOK (sv.models[index]->mins, sv.models[index]->maxs))
 	{
-		VectorCopy (sv.models[index]->mins, b->mins);
-		VectorCopy (sv.models[index]->maxs, b->maxs);
+		const float model_scale = sv.models[index]->type == mod_alias ? scale : 1.0f;
+		VectorScale (sv.models[index]->mins, model_scale, b->mins);
+		VectorScale (sv.models[index]->maxs, model_scale, b->maxs);
 		return;
 	}
 	const qmodel_t *brush = geometry ? SV_NodeLoader_Brush (PR_GetString (geometry->ref)) : NULL;
@@ -169,7 +170,11 @@ static node_body_t *SV_NodeLoader_Describe (edict_t *ent, uint32_t slot)
 	VectorCopy (joint->axis, b->axis);
 	if (VectorNormalize (b->axis) < 1e-6f) Set3 (b->axis, 0, 0, 1);
 	VectorAdd (ent->v.origin, joint->anchor, b->pivot);
-	SV_NodeLoader_Box (b, ent, SV_NodeLoader_Of (slot, NODE_COMP_MODEL), SV_NodeLoader_Of (slot, NODE_COMP_GEOMETRY));
+	const qmodel_t *shown = ent->v.modelindex > 0.0f && ent->v.modelindex < MAX_MODELS ? sv.models[(int)ent->v.modelindex] : NULL;
+	const eval_t *scale = shown && shown->type == mod_alias && SV_NodeLoader_Of (slot, NODE_COMP_TRANSFORM) ?
+		GetEdictFieldValue (ent, qcvm->extfields.scale) : NULL;
+	SV_NodeLoader_Box (b, ent, SV_NodeLoader_Of (slot, NODE_COMP_MODEL), SV_NodeLoader_Of (slot, NODE_COMP_GEOMETRY),
+		scale ? EditorNode_ModelScale (scale->_float) : 1.0f);
 	if (ent->v.solid == SOLID_NOT)
 	{
 		ent->v.movetype = MOVETYPE_NONE;
@@ -180,6 +185,18 @@ static node_body_t *SV_NodeLoader_Describe (edict_t *ent, uint32_t slot)
 		SV_LinkEdict (ent, false);
 	}
 	return b;
+}
+
+/* A scaled, nonsolid model still needs its full drawn bounds for PVS linking. */
+static void SV_NodeLoader_ModelVisibilityBounds (edict_t *ent, const qmodel_t *model, float scale)
+{
+	const qboolean fully_rotated = ent->v.angles[0] || ent->v.angles[2];
+	const qboolean yawed = ent->v.angles[1] != 0.0f;
+	const float *mins = fully_rotated ? model->rmins : yawed ? model->ymins : model->mins;
+	const float *maxs = fully_rotated ? model->rmaxs : yawed ? model->ymaxs : model->maxs;
+	VectorScale (mins, scale, ent->v.mins);
+	VectorScale (maxs, scale, ent->v.maxs);
+	VectorSubtract (ent->v.maxs, ent->v.mins, ent->v.size);
 }
 
 static void SV_NodeLoader_GiveString (node_string_t *to, const char *text)
@@ -560,17 +577,31 @@ void SV_NodeLoader_Load (const char *json, size_t length)
 		/* A model to show, if there is one to be had. */
 		const editor_comp_model_t *model = EditorNode_GetComponent (node, EDITOR_COMP_MODEL);
 		const int				   model_index = model ? SV_NodeLoader_ModelIndex (model->path) : 0;
+		const qmodel_t *shown = model_index > 0 ? sv.models[model_index] : NULL;
+		float drawn_scale = 1.0f;
 		if (model_index > 0)
 		{
 			ent->v.model = PR_SetEngineString (sv.model_precache[model_index]);
 			ent->v.modelindex = model_index;
+			if (xf && shown->type == mod_alias)
+			{
+				eval_t *scale = GetEdictFieldValue (ent, qcvm->extfields.scale);
+				if (scale)
+				{
+					drawn_scale = EditorNode_ModelScale (xf->scale);
+					if (drawn_scale != 1.0f) scale->_float = drawn_scale;
+				}
+			}
 		}
 		SV_NodeLoader_GiveComponents (ent, node);
 		/* Grabbable: its body is described now, so that it is solid from the
 		 * start, and made in SV_NodeLoader_Bind. */
 		const uint32_t slot = (uint32_t)NUM_FOR_EDICT (ent);
+		node_body_t *body = NULL;
 		if (SV_NodeLoader_Of (slot, NODE_COMP_INTERACTABLE) && SV_NodeLoader_Of (slot, NODE_COMP_JOINT))
-			SV_NodeLoader_Describe (ent, slot);
+			body = SV_NodeLoader_Describe (ent, slot);
+		if (!body && drawn_scale != 1.0f)
+			SV_NodeLoader_ModelVisibilityBounds (ent, shown, drawn_scale);
 		SV_LinkEdict (ent, false);
 		if (made_ent && made < doc.num_nodes)
 		{

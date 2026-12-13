@@ -74,11 +74,25 @@ Fields: three boxes with red, green and blue X, Y and Z tags for a vector;
 number boxes whose tag or label can be dragged left and right to scrub the
 value; text boxes; dropdowns for the joint type, the interaction kind and the
 parent; a checkbox for **Use Limits** (`joint.enable_limit`), and Min and Max
-for the limits, in degrees or units by the joint's type. A Model has its path
-with a **...** list of the game's `progs/*.mdl`, `progs/*.bsp` and
-`maps/*.bsp`, and its bounds; a new Model's bounds start as a 32-unit box. A
-node with a Model has the model drawn at its Transform in every view, and its
-bounds drawn as a box (both follow a drag).
+for the limits, in degrees or units by the joint's type. A Model has a path and
+bounds, which start as a 32-unit box. The editor draws the model and its
+bounds with the node's Transform in every view. Both follow a drag.
+
+On a node's **Model** card, choose **Browse** to open the **Model Browser**.
+Search by model name or folder path, or choose a mounted game on the left.
+The selected result shows its game and source archive or loose files.
+Supported alias models have a 3D preview. Scroll the results with the mouse
+wheel, arrow keys, Page Up and Page Down, or the D-pad. Use Tab or LB/RB to
+move between the controls. Press Enter or A on the result, double-click it,
+or choose **Use Model** to assign it. **Clear Model** empties the path and
+**Cancel** leaves the node as it was.
+
+**Use Model Bounds** copies the assigned model's local bounds into both
+editable Bounds fields as one undo step. The values are measured along the
+model's own axes. The outline moves, rotates, and scales with the node.
+
+On the **Transform** card, **Scale** sets an alias model's size uniformly.
+Use `1` for the original size, `0.5` for half size, or `2` for double size.
 
 Every edit goes through the same checks as `editor_node_set`
 (`EditorNodeUI_SetField`) and is one undo step: a typed value when Enter is
@@ -283,6 +297,10 @@ is on its entity. A loaded game has its entities and their components from
 the save, not from the file, so a node file changed since the game was saved
 changes nothing in it.
 
+Preview and playtest apply the same scale steps of 1/16, from 0.0625 to
+15.9375, to MDL, MD3, MD5 and MDX models. A jointed node also uses the scaled
+bounds when its box is derived from the model.
+
 ## The node file (`maps/<mapname>.nodes.json`)
 
 Version 2 of the format. Every key but a component's `"type"` may be left out
@@ -305,7 +323,7 @@ is `docs/examples/door.nodes.json`.
 | Component | Keys (defaults) |
 | --- | --- |
 | node | `id` (a fresh one), `name`, `parent` (0, none: a relation, a parent may come after its child; loops are cut) |
-| Transform | `origin` 0, `angles` 0, `scale` 1. World space; `scale` is kept, not used yet. Optional |
+| Transform | `origin` 0, `angles` 0, `scale` 1. World-space position and rotation, plus uniform model scale. Optional |
 | Interactable | `kind` "grab", `prompt` "", `strength` 1 |
 | PhysicsJoint | `joint` "revolute" (or "prismatic", "fixed"), `axis` (0,0,1), `anchor` 0, `limits` [lower, upper] in degrees (revolute) or game units (prismatic), `enableLimit` (true if `limits` are given and differ), `mass` kg, `damping`, `stopPlayer` ("off", or "limits", "always"; a bool is accepted, true meaning always); 0 for mass or damping is the server's 50 kg and 1.0. `stopPlayer` off, the default: walking into the body pushes it and does not stop the player. "always": it is a wall. "limits": it stops the player only when that push would drive a hinge or a slider past a limit, and is pushed otherwise, so a closed door still opens the way it can swing. A brush the node's Geometry drives uses this too. A fixed joint cannot be pushed and always stops the player (a locked door); `stopPlayer` is ignored. "limits" with the limits off is the same as off |
 | Model | `path`, `mins`, `maxs`: the body's box about the node's origin |

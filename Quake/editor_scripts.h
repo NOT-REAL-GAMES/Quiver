@@ -6,6 +6,7 @@ void		EditorScripts_EnterGame (void);
 void		EditorScripts_Shutdown (void);
 void		EditorScripts_DropSnapshot (void);
 void		EditorScripts_Show (void);
+void		EditorScripts_ShowMap (void);
 qboolean	EditorScripts_Active (void);
 qboolean	EditorScripts_HasProject (void);
 qboolean	EditorScripts_CanLeave (void);

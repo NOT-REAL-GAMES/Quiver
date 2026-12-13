@@ -86,7 +86,7 @@ static int PopupFirst (const layout_t *l)
 {
 	return q_min (Follow (ws.first_choice, ws.choice, l->popup_rows), ws.match_count - l->popup_rows);
 }
-static void GoMap (void)
+void EditorScripts_ShowMap (void)
 {
 	ws.match_count = 0;
 	ws.dragging = ws.active = false;
@@ -377,7 +377,7 @@ void		EditorScripts_Key (int key, qboolean down, qboolean ctrl, qboolean shift)
 	}
 	if (key == K_F4)
 	{
-		GoMap ();
+		EditorScripts_ShowMap ();
 		return;
 	}
 	if (key == K_ESCAPE)
@@ -385,7 +385,7 @@ void		EditorScripts_Key (int key, qboolean down, qboolean ctrl, qboolean shift)
 		if (ws.match_count)
 			ws.match_count = 0;
 		else
-			GoMap ();
+			EditorScripts_ShowMap ();
 		return;
 	}
 	if (key == K_MWHEELUP || key == K_MWHEELDOWN)
@@ -581,7 +581,7 @@ static void Mouse (bool shift)
 	if (ws.my < BAR)
 	{
 		if (Over (8, 5, 72, 30))
-			GoMap ();
+			EditorScripts_ShowMap ();
 		else if (Over (l.side + 8, 5, 72, 30))
 			Prompt (SCRIPT_FILE);
 		else if (Over (l.side + 86, 5, 62, 30))

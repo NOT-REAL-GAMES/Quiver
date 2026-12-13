@@ -160,6 +160,79 @@ static void TestMove (void)
 	EditorNodeUI_Shutdown ();
 }
 
+static void TestTransformedModel (void)
+{
+	editor_document_t doc;
+	EditorNode_Init (&doc);
+	const float origin[3] = {100, 20, 30};
+	editor_node_t *node = EditorNode_Get (&doc, EditorNode_CreatePoint (&doc, "model", origin, EDITOR_NODE_NONE));
+	editor_comp_model_t model;
+	EditorNode_DefaultComponent (EDITOR_COMP_MODEL, &model, sizeof (model));
+	snprintf (model.path, sizeof (model.path), "progs/door.mdl");
+	memcpy (model.mins, (float[3]){-4, -8, -2}, sizeof (model.mins));
+	memcpy (model.maxs, (float[3]){4, 8, 6}, sizeof (model.maxs));
+	CHECK (node && EditorNode_AddComponent (node, EDITOR_COMP_MODEL, &model, sizeof (model)), "model node made");
+	if (!node) { EditorNode_Free (&doc); return; }
+	editor_comp_transform_t *transform = EditorNode_GetComponent (node, EDITOR_COMP_TRANSFORM);
+	const float ray_start[3] = {0, 9, 40}, ray_dir[3] = {1, 0, 0};
+	editor_node_marker_t marker = {0};
+	CHECK (EditorNodeMarkers_Build (&doc, EDITOR_NODE_NONE, &marker, 1) == 1 && marker.has_box && marker.scale == 1,
+		"default model marker scale");
+	CHECK (EditorNodeMarkers_Pick3D (&marker, 1, ray_start, ray_dir, 4, 0, NULL) == -1 &&
+			   EditorNodeMarkers_Pick2D (&marker, 1, 0, 1, 100, 5, 4, NULL) == -1,
+		"both views miss the unscaled model");
+	transform->scale = 2.5f;
+	CHECK (EditorNodeMarkers_Build (&doc, EDITOR_NODE_NONE, &marker, 1) == 1 && marker.has_box && marker.scale == 2.5f &&
+			   Near (marker.mins, -10, -20, -5) && Near (marker.maxs, 10, 20, 15),
+		"scaled local bounds");
+	float distance = -1;
+	CHECK (EditorNodeMarkers_Pick3D (&marker, 1, ray_start, ray_dir, 4, 0, &distance) == 0 && fabsf (distance - 90) < 1e-4f &&
+			   EditorNodeMarkers_Pick2D (&marker, 1, 0, 1, 100, 5, 4, NULL) == 0,
+		"both views pick the enlarged model outside its old bounds");
+	transform->angles[1] = 90;
+	const float rotated_ray_start[3] = {117, 0, 40}, rotated_ray_dir[3] = {0, 2, 0};
+	CHECK (EditorNodeMarkers_Build (&doc, EDITOR_NODE_NONE, &marker, 1) == 1 && marker.has_box, "rotated model keeps its box");
+	float corners[8][3];
+	EditorNodeMarkers_BoxCorners (&marker, marker.origin, corners);
+	CHECK (Near (corners[0], 120, 10, 25) && Near (corners[7], 80, 30, 45), "model corners follow yaw and origin");
+	CHECK (EditorNodeMarkers_Pick3D (&marker, 1, rotated_ray_start, rotated_ray_dir, 2, 0, &distance) == 0 && fabsf (distance - 10) < 1e-4f &&
+			   EditorNodeMarkers_Pick2D (&marker, 1, 0, 1, 117, 22, 2, NULL) == 0,
+		"3D and top view pick the box at its rotated extent");
+	CHECK (EditorNodeMarkers_Pick3D (&marker, 1, ray_start, ray_dir, 2, 0, NULL) == -1 &&
+			   EditorNodeMarkers_Pick2D (&marker, 1, 0, 1, 100, 4, 2, NULL) == -1,
+		"both views miss where the box used to be before rotation");
+
+	transform->angles[1] = 45;
+	CHECK (EditorNodeMarkers_Build (&doc, EDITOR_NODE_NONE, &marker, 1) == 1, "build diagonal box");
+	const float vertical[3] = {0, 0, 2}, inside[3] = {112, 8, 0}, beside[3] = {119, 39, 0};
+	CHECK (EditorNodeMarkers_Pick3D (&marker, 1, inside, vertical, 2, 0, &distance) == 0 && fabsf (distance - 25) < 1e-4f &&
+			   EditorNodeMarkers_Pick2D (&marker, 1, 0, 1, inside[0], inside[1], 2, NULL) == 0,
+		"both views hit inside the diagonal box");
+	CHECK (EditorNodeMarkers_Pick3D (&marker, 1, beside, vertical, 2, 0, NULL) == -1 &&
+			   EditorNodeMarkers_Pick2D (&marker, 1, 0, 1, beside[0], beside[1], 2, NULL) == -1,
+		"both views miss a point within the enclosing rectangle but outside the diagonal box");
+	const float edge_offset = 11 * sqrtf (0.5f);
+	float distance_sq = -1;
+	CHECK (EditorNodeMarkers_Pick2D (&marker, 1, 0, 1, 100 + edge_offset, 20 + edge_offset, 2, &distance_sq) == 0 &&
+			   fabsf (distance_sq - 1) < 1e-4f,
+		"top view allows its pick radius beyond the slanted edge");
+
+	/* The alias model's roll, pitch, and yaw combine here to map (x,y,z) to (z,-y,x). */
+	transform->angles[0] = transform->angles[1] = transform->angles[2] = 90;
+	CHECK (EditorNodeMarkers_Build (&doc, EDITOR_NODE_NONE, &marker, 1) == 1, "build compound rotation");
+	EditorNodeMarkers_BoxCorners (&marker, marker.origin, corners);
+	CHECK (Near (corners[0], 95, 40, 20) && Near (corners[7], 115, 0, 40), "corners match the alias model's compound rotation");
+	const float drag_origin[3] = {30, 40, -8};
+	EditorNodeMarkers_BoxCorners (&marker, drag_origin, corners);
+	CHECK (Near (corners[0], 25, 60, -18) && Near (corners[7], 45, 20, 2), "corners keep their rotation during a drag");
+	transform->angles[0] = transform->angles[1] = transform->angles[2] = 0;
+	editor_comp_model_t *brush = EditorNode_GetComponent (node, EDITOR_COMP_MODEL);
+	snprintf (brush->path, sizeof (brush->path), "maps/door.BSP");
+	CHECK (EditorNodeMarkers_Build (&doc, EDITOR_NODE_NONE, &marker, 1) == 1 && marker.scale == 1 && Near (marker.maxs, 4, 8, 6),
+		"BSP model bounds retain their original size");
+	EditorNode_Free (&doc);
+}
+
 int main (void)
 {
 	TestBuild ();
@@ -167,6 +240,7 @@ int main (void)
 	TestPick3D ();
 	TestPick2D ();
 	TestMove ();
+	TestTransformedModel ();
 	if (failures) printf ("%d failure(s)\n", failures);
 	else printf ("editor node markers: ok\n");
 	return failures ? 1 : 0;

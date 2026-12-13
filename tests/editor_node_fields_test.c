@@ -57,7 +57,7 @@ static const editor_comp_physics_joint_t *Joint (void)
 
 static void TestTable (void)
 {
-	CHECK (EditorNodeFields_Count () == 19, "fields: %zu", EditorNodeFields_Count ());
+	CHECK (EditorNodeFields_Count () == 20, "fields: %zu", EditorNodeFields_Count ());
 	for (size_t i = 0; i < EditorNodeFields_Count (); ++i)
 	{
 		const editor_node_field_t *f = EditorNodeFields_At (i);
@@ -66,6 +66,7 @@ static void TestTable (void)
 	CHECK (!EditorNodeFields_At (EditorNodeFields_Count ()), "past the end");
 	CHECK (EditorNodeFields_Find ("origin") == EditorNodeFields_Find ("transform.origin"), "origin short");
 	CHECK (EditorNodeFields_Find ("angles") == EditorNodeFields_Find ("transform.angles"), "angles short");
+	CHECK (EditorNodeFields_Find ("scale") == EditorNodeFields_Find ("transform.scale"), "scale short");
 	CHECK (!EditorNodeFields_Find ("joint.nope") && !EditorNodeFields_Find (NULL), "unknown");
 }
 
@@ -104,6 +105,13 @@ static void TestTransform (void)
 	CHECK (Refused ("origin", "1 x 3", "three numbers"), "not a number");
 	CHECK (Refused ("origin", "1 nan 3", "three numbers"), "not finite");
 	CHECK (Refused ("origin", "1 inf 3", "three numbers"), "not finite");
+	CHECK (Is ("transform.scale", "1"), "scale defaults to one");
+	CHECK (Set ("transform.scale", "0.0625") && Is ("transform.scale", "0.0625"), "lowest scale");
+	CHECK (Set ("transform.scale", "15.9375") && Is ("transform.scale", "15.9375"), "highest scale");
+	CHECK (Set ("transform.scale", "2.25") && Is ("transform.scale", "2.25"), "fractional uniform scale");
+	CHECK (Refused ("transform.scale", "0", "0.0625"), "zero scale refused");
+	CHECK (Refused ("transform.scale", "16", "15.9375"), "overflowing scale refused");
+	CHECK (Refused ("transform.scale", "NaN", "one number"), "non-finite scale refused");
 }
 
 static void TestInteractable (void)
@@ -199,7 +207,7 @@ static void TestMisc (void)
 	CHECK (EditorNode_Serialize (&doc, &text, &length), "write");
 	editor_document_t back;
 	CHECK (EditorNode_Parse (&back, text, length), "read");
-	const char *keys[] = {"name", "parent", "origin", "angles", "interactable.kind", "interactable.prompt", "interactable.strength", "joint.type",
+	const char *keys[] = {"name", "parent", "origin", "angles", "transform.scale", "interactable.kind", "interactable.prompt", "interactable.strength", "joint.type",
 		"joint.axis", "joint.anchor", "joint.limits", "joint.enable_limit", "joint.mass", "joint.damping", "joint.stop_player", "model.path", "model.mins", "model.maxs",
 		"geometry.ref"};
 	for (size_t i = 0; i < sizeof (keys) / sizeof (keys[0]); ++i)

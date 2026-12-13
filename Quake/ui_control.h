@@ -174,6 +174,7 @@ void UI_SetTheme(ui_context_t *context, const ui_theme_t *theme);
 ui_rect_t UI_GetRect(const ui_control_t *control);
 ui_control_t *UI_GetFocus(const ui_context_t *context);
 ui_control_t *UI_GetHover(const ui_context_t *context);
+bool UI_PointerOverControl(const ui_context_t *context, float x, float y);
 bool UI_WantsText(const ui_context_t *context);
 void UI_Focus(ui_context_t *context, ui_control_t *control);
 void UI_Layout(ui_context_t *context, float width, float height);

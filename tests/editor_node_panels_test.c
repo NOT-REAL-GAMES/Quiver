@@ -43,13 +43,18 @@ static void	 HostStatus (void *u, const char *t) { (void)u; snprintf (status, si
 static bool	 HostPlace (void *u, float o[3]) { (void)u; o[0] = 64; o[1] = 32; o[2] = 0; return true; }
 static int	 host_selected_calls;
 static void	 HostSelected (void *u, editor_node_id_t id) { (void)u; (void)id; ++host_selected_calls; }
-static size_t HostModels (void *u, char paths[][EDITOR_NODE_PANELS_PATH], size_t max)
+static editor_node_id_t browsed_node;
+static void HostBrowseModel (void *u, editor_node_id_t id) { (void)u; browsed_node = id; }
+static bool bounds_available = true;
+static int bounds_requests;
+static const float door_mins[3] = {-8, -12, -16}, door_maxs[3] = {8, 12, 24};
+static bool HostModelBounds (void *u, const char *path, float mins[3], float maxs[3])
 {
 	(void)u;
-	if (max < 2) return 0;
-	snprintf (paths[0], EDITOR_NODE_PANELS_PATH, "progs/door.mdl");
-	snprintf (paths[1], EDITOR_NODE_PANELS_PATH, "progs/drawer.mdl");
-	return 2;
+	++bounds_requests;
+	memcpy (mins, door_mins, sizeof (door_mins));
+	memcpy (maxs, door_maxs, sizeof (door_maxs));
+	return bounds_available && !strcmp (path, "progs/door.mdl");
 }
 static size_t HostTemplates (void *u, char names[][EDITOR_NODE_PANELS_PATH], size_t max)
 {
@@ -83,7 +88,7 @@ static bool Drew (const char *text)
 static void Frame (void)
 {
 	EditorNodePanels_Update ();
-	UI_Layout (ctx, 1280, 720);
+	UI_Layout (ctx, 1280, 800);
 	drawn_count = 0;
 	UI_Draw (ctx);
 }
@@ -129,6 +134,11 @@ static const char *Shows (const char *key, int part)
 	return edit ? UI_GetText (edit) : "(none)";
 }
 static editor_node_t *Node (editor_node_id_t id) { return EditorNode_Get (EditorNodeUI_Document (), id); }
+static bool ModelBoundsAre (editor_node_id_t id, const float mins[3], const float maxs[3])
+{
+	const editor_comp_model_t *model = EditorNode_GetComponent (Node (id), EDITOR_COMP_MODEL);
+	return model && !memcmp (model->mins, mins, sizeof (model->mins)) && !memcmp (model->maxs, maxs, sizeof (model->maxs));
+}
 static bool			  CardsAre (const char *expected)
 {
 	const char *titles[8];
@@ -159,8 +169,10 @@ int main (void)
 	UI_SetRect (inspector, (ui_edges_t){1, 0, 1, 1}, (ui_edges_t){-300, 24, 0, -22});
 	EditorNodeUI_Init ();
 	EditorNodeUI_Clear ();
-	editor_node_panels_host_t host = {NULL, Rect, Text, HostWidth, HostLine, HostStatus, HostPlace, HostSelected, HostModels, HostTemplates, HostPlaceTemplate, NULL};
-	host.brush_refs = HostBrushRefs;
+	editor_node_panels_host_t host = {
+		.rect = Rect, .text = Text, .text_width = HostWidth, .line_height = HostLine, .status = HostStatus, .place = HostPlace,
+		.selected = HostSelected, .browse_model = HostBrowseModel, .templates = HostTemplates, .place_template = HostPlaceTemplate,
+		.brush_refs = HostBrushRefs, .model_bounds = HostModelBounds};
 	CHECK (EditorNodePanels_Create (hierarchy, inspector, &host), "panels made");
 	Frame ();
 	CHECK (Drew ("Hierarchy") && Drew ("Inspector") && Drew ("No node selected."), "empty panels");
@@ -271,9 +283,48 @@ int main (void)
 		Frame ();
 	}
 
-	/* a model picked from the list */
-	CHECK (Click (EditorNodePanels_Button ("pick_model"), 1) && ChooseItem ("progs/door.mdl"), "a model picked");
-	CHECK (!strcmp (((editor_comp_model_t *)EditorNode_GetComponent (Node (door), EDITOR_COMP_MODEL))->path, "progs/door.mdl"), "model path set");
+	/* Scale is editable in Transform and has one undo step. */
+	CHECK (!strcmp (Shows ("transform.scale", 0), "1"), "scale starts at one");
+	CHECK (Type ("transform.scale", 0, "2.5", true) && !strcmp (Shows ("transform.scale", 0), "2.5"), "scale set in Inspector");
+	CHECK (Undo () == EDITOR_HISTORY_NODE, "scale has one undo step");
+	Frame ();
+	CHECK (!strcmp (Shows ("transform.scale", 0), "1"), "scale edit undone");
+	/* The browse button opens the host's browser for the node being edited. */
+	CHECK (Click (EditorNodePanels_Button ("pick_model"), 1) && browsed_node == door, "browsing models for the door");
+	CHECK (Type ("model.path", 0, "progs/door.mdl", true), "typing a model path");
+	CHECK (!strcmp (((editor_comp_model_t *)EditorNode_GetComponent (Node (door), EDITOR_COMP_MODEL))->path, "progs/door.mdl"), "typed model path set");
+
+	/* Import both sides as one edit. The saved bounds stay in model units. */
+	const editor_comp_model_t *old_model = EditorNode_GetComponent (Node (door), EDITOR_COMP_MODEL);
+	float old_mins[3], old_maxs[3];
+	memcpy (old_mins, old_model->mins, sizeof (old_mins));
+	memcpy (old_maxs, old_model->maxs, sizeof (old_maxs));
+	CHECK (Type ("transform.scale", 0, "2.5", true), "set scale before importing bounds");
+	EditorNodeUI_HistoryClear ();
+	CHECK (Drew ("Use Model Bounds") && Click (EditorNodePanels_Button ("use_model_bounds"), 1), "Use Model Bounds clicked");
+	Frame ();
+	CHECK (bounds_requests == 1 && ModelBoundsAre (door, door_mins, door_maxs), "both model-space bounds imported once");
+	CHECK (!strcmp (Shows ("model.mins", 1), "-12") && !strcmp (Shows ("model.maxs", 2), "24") &&
+			   !strcmp (Shows ("transform.scale", 0), "2.5"), "Inspector shows imported bounds and original scale");
+	CHECK (Click (EditorNodePanels_Button ("use_model_bounds"), 1), "clicking the same bounds again");
+	const int restored_bounds = Undo ();
+	const bool original_bounds = ModelBoundsAre (door, old_mins, old_maxs);
+	const int extra_undo = Undo ();
+	CHECK (restored_bounds == EDITOR_HISTORY_NODE && original_bounds && extra_undo == EDITOR_HISTORY_NONE,
+		"one undo restores both old bounds: undo %d, restored %d, extra %d", restored_bounds, original_bounds, extra_undo);
+	Frame ();
+
+	bounds_available = false;
+	const int before_failure = bounds_requests;
+	CHECK (Click (EditorNodePanels_Button ("use_model_bounds"), 1), "trying a model without bounds");
+	CHECK (bounds_requests == before_failure + 1 && ModelBoundsAre (door, old_mins, old_maxs) && Undo () == EDITOR_HISTORY_NONE,
+		"failed lookup leaves both bounds and history alone");
+	CHECK (Type ("model.path", 0, "", true), "clearing the model path");
+	EditorNodeUI_HistoryClear ();
+	ui_control_t *use_bounds = EditorNodePanels_Button ("use_model_bounds");
+	if (use_bounds) Click (use_bounds, 1);
+	CHECK (bounds_requests == before_failure + 1 && ModelBoundsAre (door, old_mins, old_maxs) && Undo () == EDITOR_HISTORY_NONE,
+		"empty path leaves both bounds and history alone");
 
 	/* a brush ref chosen from the map's brushes and groups */
 	CHECK (Click (EditorNodePanels_Button ("add_component"), 1) && ChooseItem ("Geometry"), "geometry added");

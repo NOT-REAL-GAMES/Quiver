@@ -1301,7 +1301,7 @@ editor_node_template_test = executable('editor_node_template_test', ['tests/edit
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('Node templates', editor_node_template_test, args : [meson.project_source_root() / 'Misc/vq_pak/templates'])
 editor_node_markers_test = executable('editor_node_markers_test', ['tests/editor_node_markers_test.c', 'Quake/editor_node_markers.c', 'Quake/editor_node_ui.c', 'Quake/editor_node_template.c', 'Quake/editor_node_fields.c',
-    'Quake/editor_node_inspector.c', 'Quake/editor_node.c', 'Quake/editor_script.c'],
+    'Quake/editor_node_inspector.c', 'Quake/editor_node.c', 'Quake/editor_script.c', 'Quake/editor_map.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('Node markers in the editor\'s views', editor_node_markers_test)
 editor_node_fields_test = executable('editor_node_fields_test', ['tests/editor_node_fields_test.c', 'Quake/editor_node_fields.c', 'Quake/editor_node.c', 'Quake/editor_script.c'],

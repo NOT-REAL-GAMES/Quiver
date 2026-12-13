@@ -10,6 +10,14 @@
 
 static void CopyText (char *to, size_t size, const char *from);
 
+float EditorNode_ModelScale (float scale)
+{
+	if (!isfinite (scale) || scale <= 0) return 1.0f;
+	if (scale < EDITOR_NODE_SCALE_MIN) return EDITOR_NODE_SCALE_MIN;
+	if (scale > EDITOR_NODE_SCALE_MAX) return EDITOR_NODE_SCALE_MAX;
+	return (int)(scale * 16.0f) / 16.0f;
+}
+
 void EditorNode_Init (editor_document_t *doc)
 {
 	memset (doc, 0, sizeof (*doc));

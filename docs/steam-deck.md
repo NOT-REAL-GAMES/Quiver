@@ -18,10 +18,12 @@ god-ray fragment covers a 2×2 block. These settings trade scene and lighting
 detail for frame time. The profile sets `r_lensflare_ghost 0` to remove
 the mirrored image of bright objects while keeping the flare sprites and bloom.
 
-F9 playtests inherit the editor's current video, Radiance and post-processing
-settings. The editor stops drawing while its playtest is running and the editor
-window is unfocused. It continues polling the child and resumes drawing on
-return.
+F9 playtests start in borderless fullscreen with KRU and 2× TENT. The
+internal resolution is half the output on each axis, or 640×400 on the
+Deck's 1280×800 display. Playtests inherit the editor's other visual
+settings, including Radiance and post-processing. Returning from a
+playtest restores the editor's video settings. During a scripted playtest,
+the editor pauses drawing while its window is unfocused.
 
 ## KRU temporal upscaling
 
@@ -84,6 +86,9 @@ below cover the existing plain KRU profile.
 
 ## Controller controls
 
+For mapping and playtesting from the controller, choose **Map Editor** from
+Quiver's main menu. See the [map editor controller controls](map-editor.md#controller).
+
 Use the **Gamepad** template for Quiver in Steam Input if the Deck is
 sending desktop mouse and keyboard input. The left stick moves forward and
 back and strafes side to side. The right stick aims.
@@ -92,13 +97,12 @@ back and strafes side to side. The right stick aims.
 | --- | --- |
 | A | Jump / swim up |
 | B | Crouch |
-| X | Interact |
+| X or R3 | Interact |
 | Y | Reload the Glock |
 | LB / RB | Previous / next weapon |
 | LT (L2) | Hold and use the right stick to lean |
 | RT | Fire |
 | Left stick click | Run |
-| Right stick click | Quick zoom |
 | D-pad up | Flashlight |
 | Menu (☰) | Open the menu |
 | View (⧉) | Map and score |

@@ -338,6 +338,18 @@ int main(void)
 	}
 	assert (!VID_CombinedTentSupported (959, 540));
 	assert (!VID_CombinedTentSupported (960, 539));
+	r_width.value = r_height.value = VID_RENDER_HALF;
+	vid.width = 1280; vid.height = 800;
+	VID_GetInternalSize (&internal_width, &internal_height);
+	assert (internal_width == 640 && internal_height == 400 && VID_CombinedTentSupported (internal_width, internal_height));
+	vid.width = 1921; vid.height = 1080;
+	VID_GetInternalSize (&internal_width, &internal_height);
+	assert (internal_width == 960 && internal_height == 540 && !VID_CombinedTentSupported (internal_width, internal_height));
+	vid.width = 1920;
+	assert (VID_CombinedTentSupported (internal_width, internal_height));
+	r_height.value = -1;
+	VID_GetInternalSize (&internal_width, &internal_height);
+	assert (internal_width == 1920 && internal_height == 1080);
 	r_tent.value = 1.5f;
 	assert (!VID_CombinedTentSupported (960, 540) && VID_TentScale () == 1);
 	puts ("PASS: attachment rollback, spatial and temporal KRU resources and sizing");

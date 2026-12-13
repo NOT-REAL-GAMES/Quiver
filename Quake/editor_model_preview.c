@@ -7,14 +7,27 @@ typedef struct
 	int skin;
 	qmodel_t *model;
 	aliashdr_t *header;
-} editor_model_asset_t;
-static editor_model_asset_t *assets;
+} editor_model_preview_asset_t;
+static editor_model_preview_asset_t *assets;
 static size_t asset_count, asset_capacity;
+static editor_map_model_t browser_model = {.modelscale = 1};
 
-void EditorModelPreview_BeginFrame (void) { asset_count = 0; }
+void EditorModelPreview_SetBrowserModel (const char *path)
+{
+	q_strlcpy (browser_model.model, path && strlen (path) < MAX_QPATH ? path : "", sizeof (browser_model.model));
+}
+void EditorModelPreview_BeginFrame (void)
+{
+	asset_count = 0;
+	/* Brush models have no alias preview. In particular a full map should
+	 * not load just because its BSP is highlighted in the browser. */
+	if (browser_model.model[0] && q_strcasecmp (COM_FileGetExtension (browser_model.model), "bsp"))
+		EditorModelPreview_Prepare (&browser_model);
+}
 void EditorModelPreview_Clear (void)
 {
 	free (assets); assets = NULL; asset_count = asset_capacity = 0;
+	EditorModelPreview_SetBrowserModel (NULL);
 }
 
 void EditorModelPreview_Prepare (const editor_map_model_t *placement)
@@ -26,11 +39,11 @@ void EditorModelPreview_Prepare (const editor_map_model_t *placement)
 	{
 		size_t capacity = asset_capacity ? asset_capacity * 2 : 16;
 		if (capacity > MAX_MODELS) return;
-		editor_model_asset_t *next = realloc (assets, capacity * sizeof (*next));
+		editor_model_preview_asset_t *next = realloc (assets, capacity * sizeof (*next));
 		if (!next) return;
 		assets = next; asset_capacity = capacity;
 	}
-	editor_model_asset_t *asset = &assets[asset_count++];
+	editor_model_preview_asset_t *asset = &assets[asset_count++];
 	memset (asset, 0, sizeof (*asset));
 	q_strlcpy (asset->path, placement->model, sizeof (asset->path)); asset->skin = placement->skin;
 	asset->model = Mod_ForName (placement->model, false);
@@ -95,25 +108,72 @@ qboolean EditorModelPreview_Ortho (editor_model_view_t *view, int width, int hei
 	return true;
 }
 
+static const editor_model_preview_asset_t *EditorModelPreview_Find (const editor_map_model_t *placement)
+{
+	for (size_t i = 0; i < asset_count; ++i)
+	{
+		const editor_model_preview_asset_t *asset = &assets[i];
+		if (asset->skin != placement->skin || strcmp (asset->path, placement->model)) continue;
+		if (asset->header && asset->model && !asset->model->needload && !strcmp (asset->model->name, asset->path)) return asset;
+		break;
+	}
+	return NULL;
+}
+
+static qboolean EditorModelPreview_DrawAsset (cb_context_t *cbx, const editor_model_preview_asset_t *asset,
+	const editor_map_model_t *placement, const editor_model_view_t *view, qboolean clear_depth)
+{
+	const VkRect2D scissor = {{view->left, view->top}, {view->right - view->left, view->bottom - view->top}};
+	if (clear_depth)
+	{
+		/* The map scene has already drawn. Only reset depth under this preview. */
+		const VkClearAttachment depth = {.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT, .clearValue.depthStencil = {0, 0}};
+		const VkClearRect area = {scissor, 0, 1};
+		vkCmdClearAttachments (cbx->cb, 1, &depth, 1, &area);
+	}
+	vkCmdSetScissor (cbx->cb, 0, 1, &scissor);
+	qboolean drawn = R_DrawEditorAlias (cbx, asset->model, asset->header, placement, view->projection);
+	/* The alias layout has a larger push range than the canvas. Rebind first,
+	 * then restore the full canvas projection and viewport explicitly. */
+	R_BindGraphicsPipeline (cbx, PIPELINE_BASIC_BLEND);
+	cbx->current_canvas = CANVAS_NONE; GL_SetCanvas (cbx, CANVAS_DEFAULT);
+	const VkRect2D full = {{0, 0}, {view->width, view->height}};
+	vkCmdSetScissor (cbx->cb, 0, 1, &full);
+	return drawn;
+}
+
 qboolean EditorModelPreview_Draw (cb_context_t *cbx, const editor_map_model_t *placement,
 	const editor_model_view_t *view)
 {
 	if (!cbx || !placement || !view || cbx->subpass_type != SUBPASS_UI) return false;
-	for (size_t i = 0; i < asset_count; ++i)
+	const editor_model_preview_asset_t *asset = EditorModelPreview_Find (placement);
+	return asset && EditorModelPreview_DrawAsset (cbx, asset, placement, view, false);
+}
+
+qboolean EditorModelPreview_DrawBrowser (cb_context_t *cbx, int left, int top, int right, int bottom)
+{
+	if (!cbx || cbx->subpass_type != SUBPASS_UI || !browser_model.model[0]) return false;
+	const editor_model_preview_asset_t *asset = EditorModelPreview_Find (&browser_model);
+	if (!asset) return false;
+
+	vec3_t center, half_size;
+	for (int axis = 0; axis < 3; ++axis)
 	{
-		const editor_model_asset_t *asset = &assets[i];
-		if (asset->skin != placement->skin || strcmp (asset->path, placement->model)) continue;
-		if (!asset->header || !asset->model || asset->model->needload || strcmp (asset->model->name, asset->path)) return false;
-		const VkRect2D scissor = {{view->left, view->top}, {view->right - view->left, view->bottom - view->top}};
-		vkCmdSetScissor (cbx->cb, 0, 1, &scissor);
-		qboolean drawn = R_DrawEditorAlias (cbx, asset->model, asset->header, placement, view->projection);
-		/* The alias layout has a larger push range than the canvas. Rebind
- * first, then restore the full canvas projection and viewport explicitly. */
-		R_BindGraphicsPipeline (cbx, PIPELINE_BASIC_BLEND);
-		cbx->current_canvas = CANVAS_NONE; GL_SetCanvas (cbx, CANVAS_DEFAULT);
-		const VkRect2D full = {{0, 0}, {view->width, view->height}};
-		vkCmdSetScissor (cbx->cb, 0, 1, &full);
-		return drawn;
+		const float low = asset->model->mins[axis], high = asset->model->maxs[axis];
+		if (!isfinite (low) || !isfinite (high) || high < low) return false;
+		center[axis] = (low + high) * 0.5f;
+		half_size[axis] = (high - low) * 0.5f;
 	}
-	return false;
+	const float radius = sqrtf (DotProduct (half_size, half_size));
+	if (!isfinite (radius)) return false;
+
+	/* Frame the bounding sphere with room to see a model's shape on either
+	 * side of its facing direction, including unusually tall or wide models. */
+	vec3_t angles = {16, 155, 0}, camera, forward, right_axis, up;
+	AngleVectors (angles, forward, right_axis, up);
+	VectorMA (center, -q_max (2.7f * radius, radius + 2.0f), forward, camera);
+	const float focal = 0.9f * q_min (right - left, bottom - top);
+	editor_model_view_t view;
+	if (!EditorModelPreview_Perspective (&view, glwidth, glheight, left, top, right, bottom, camera, forward, right_axis, up, focal)) return false;
+	return EditorModelPreview_DrawAsset (cbx, asset, &browser_model, &view, true);
 }

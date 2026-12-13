@@ -84,6 +84,12 @@ static struct
 	float yaw, pitch;
 	qboolean move_forward, move_back, move_left, move_right, move_up, move_down;
 	double last_update;
+	struct
+	{
+		editor_ui_gamepad_axes_t axes;
+		qboolean used, pointer, wait_pointer_stick, menu_keys, up, down, fast, additive_click;
+		int click_key;
+	} gamepad;
 	char message[160];
 	char message_session_status[256];
 	double message_until;
@@ -248,7 +254,7 @@ static void EditorUI_ToggleFace (int sector, int face)
 	if (EditorUI_FaceIndex (sector, face) >= 0) EditorUI_RemoveFace (sector, face);
 	else EditorUI_AddFace (sector, face);
 }
-static void Editor3D_Update (int x, int y);
+static void Editor3D_Update (int x, int y, float dt);
 static qboolean Editor3D_KeyEvent (int key, qboolean down);
 static qboolean Editor3D_ProjectEdge (const vec3_t start, const vec3_t end, float out[2][3]);
 static int Editor3D_NearestEdge (int x, int y, int *sector_out, int *face_out, int *edge_out, vec3_t origin);
@@ -421,20 +427,34 @@ void EditorUI_SetActive (qboolean active)
 	ui.drag = EDIT_DRAG_NONE;
 	ui.vertex_snap = false;
 	ui.move_forward = ui.move_back = ui.move_left = ui.move_right = ui.move_up = ui.move_down = false;
+	memset (&ui.gamepad, 0, sizeof (ui.gamepad));
 	ui.last_update = 0;
 	ui.message[0] = 0;
 	EditorUI_ResetFaceCycle ();
 }
 qboolean EditorUI_IsActive (void) { return ui.active; }
-void EditorUI_CancelDrag (void)
+static void EditorUI_ResetInput (void)
 {
-	EditorControls_CancelInput ();
 	ui.knife_pending = ui.knife_preview_valid = false;
 	ui.drag = EDIT_DRAG_NONE; ui.ctrl = ui.shift = false;
 	ui.vertex_snap = false;
 	ui.move_forward = ui.move_back = ui.move_left = ui.move_right = ui.move_up = ui.move_down = false;
+	ui.gamepad.click_key = 0;
+	ui.gamepad.up = ui.gamepad.down = ui.gamepad.fast = ui.gamepad.additive_click = false;
 	ui.last_update = 0;
 	EditorUI_ResetFaceCycle ();
+}
+void EditorUI_CancelDrag (void)
+{
+	EditorControls_CancelInput ();
+	EditorUI_ResetInput ();
+}
+void EditorUI_FocusLost (void)
+{
+	EditorControls_CancelPointer ();
+	ui.gamepad.axes = (editor_ui_gamepad_axes_t){0};
+	ui.gamepad.wait_pointer_stick = false;
+	EditorUI_ResetInput ();
 }
 qboolean EditorUI_CancelKnife (void)
 {
@@ -451,11 +471,91 @@ qboolean EditorUI_CancelGesture (void)
 	if (ui.active && ui.drag != EDIT_DRAG_NONE && ui.drag != EDIT_DRAG_PAN)
 	{
 		ui.drag = EDIT_DRAG_NONE; ui.drag_group = false; ui.vertex_snap = false;
+		EditorUI_ResetFaceCycle ();
 		EditorUI_SetStatus ("Drag cancelled");
 		return true;
 	}
 	return EditorUI_CancelKnife ();
 }
+
+static void EditorUI_CancelGamepadClick (void)
+{
+	if (!ui.gamepad.click_key) return;
+	if (ui.drag != EDIT_DRAG_NONE) EditorUI_CancelGesture ();
+	EditorControls_CancelPointer ();
+	ui.gamepad.click_key = 0;
+	ui.gamepad.additive_click = false;
+}
+
+static float EditorUI_NormalGamepadAxis (float value)
+{
+	return isfinite (value) ? CLAMP (-1.0f, value, 1.0f) : 0.0f;
+}
+
+static qboolean EditorUI_PointerStickTilted (void)
+{
+	return ui.gamepad.axes.pointer_x || ui.gamepad.axes.pointer_y;
+}
+
+void EditorUI_SetGamepadAxes (const editor_ui_gamepad_axes_t *axes)
+{
+	if (axes)
+	{
+		ui.gamepad.used |= axes->active;
+		ui.gamepad.axes = (editor_ui_gamepad_axes_t){
+			.strafe = EditorUI_NormalGamepadAxis (axes->strafe),
+			.forward = EditorUI_NormalGamepadAxis (axes->forward),
+			.pointer_x = EditorUI_NormalGamepadAxis (axes->pointer_x),
+			.pointer_y = EditorUI_NormalGamepadAxis (axes->pointer_y),
+			.yaw_rate = isfinite (axes->yaw_rate) ? axes->yaw_rate : 0.0f,
+			.pitch_rate = isfinite (axes->pitch_rate) ? axes->pitch_rate : 0.0f,
+			.active = axes->active,
+		};
+		if (!EditorUI_PointerStickTilted ())
+			ui.gamepad.wait_pointer_stick = false;
+		return;
+	}
+	EditorUI_CancelGamepadClick ();
+	ui.gamepad.axes = (editor_ui_gamepad_axes_t){0};
+	ui.gamepad.wait_pointer_stick = false;
+	ui.gamepad.up = ui.gamepad.down = ui.gamepad.fast = false;
+}
+
+qboolean EditorUI_GamepadUsed (void)
+{
+	return ui.active && ui.gamepad.used;
+}
+
+qboolean EditorUI_GamepadFlyReticle (void)
+{
+	return ui.active && !ui.gamepad.pointer && (ui.gamepad.axes.active || ui.gamepad.click_key) &&
+		((ui.drag == EDIT_DRAG_NONE && !EditorControls_PointerCaptured ()) || ui.gamepad.click_key) &&
+		!EditorControls_BlocksEditor ();
+}
+
+qboolean EditorUI_GamepadPointerMode (void)
+{
+	return ui.active && ui.gamepad.pointer;
+}
+
+void EditorUI_MouseMoved (qboolean from_gamepad)
+{
+	if (!ui.active || (ui.gamepad.click_key && !ui.gamepad.pointer)) return;
+	ui.gamepad.menu_keys = false;
+	if (!from_gamepad)
+	{
+		ui.gamepad.axes.active = false;
+		if (ui.gamepad.pointer) ui.gamepad.wait_pointer_stick = true;
+	}
+}
+
+void EditorUI_MouseLeft (void)
+{
+	if (!EditorUI_GamepadPointerMode ()) return;
+	EditorUI_CancelGamepadClick ();
+	ui.gamepad.wait_pointer_stick = true;
+}
+
 static const char *EditorUI_SessionStatus (void)
 {
 	const char *status = ui.api.status ? ui.api.status (ui.api.context) : NULL;
@@ -490,6 +590,7 @@ static int EditorUI_PointSelected (void) { return ui.api.point_selected ? ui.api
  * With the adapter's set callbacks several items can be selected; without
  * them there is at most the one that select and point_select chose. */
 static qboolean EditorUI_MultiSelect (void) { return ui.api.selection_count && ui.api.selection_item && ui.api.selection_set; }
+static qboolean EditorUI_AdditiveSelection (void) { return ui.ctrl || ui.gamepad.additive_click; }
 static int EditorUI_SelectionCount (void)
 {
 	if (EditorUI_MultiSelect ()) return ui.api.selection_count (ui.api.context);
@@ -530,7 +631,7 @@ static qboolean EditorUI_PressItem (editor_item_t item)
 {
 	ui.drag_group = false; ui.pressed_item = item;
 	if (!EditorUI_MultiSelect ()) { EditorUI_SelectOnly (item); return false; }
-	if (ui.ctrl)
+	if (EditorUI_AdditiveSelection ())
 	{
 		EditorUI_LoadSelection (); EditorSelection_Toggle (&ui_selection_scratch, item); EditorUI_StoreSelection ();
 		return true;
@@ -1315,6 +1416,23 @@ static void EditorUI_UpdateDrag (void)
 		ui.preview_mins[v] = q_min (ui.preview_maxs[v] - ui.grid, y);
 	}
 }
+static qboolean EditorUI_GamepadCanMove (void)
+{
+	return (ui.gamepad.axes.active || ui.gamepad.up || ui.gamepad.down) &&
+		!ui.gamepad.click_key && ui.drag == EDIT_DRAG_NONE && !EditorControls_BlocksEditor ();
+}
+
+void EditorUI_MoveGamepadPointer (float dt)
+{
+	if (!EditorUI_GamepadPointerMode () || ui.gamepad.wait_pointer_stick || !EditorUI_PointerStickTilted () ||
+		!IN_EditorMouseFocused () || (!ui.gamepad.axes.active && !ui.gamepad.click_key))
+		return;
+	if (!ui.gamepad.click_key && (ui.drag != EDIT_DRAG_NONE || EditorControls_PointerCaptured ()))
+		return;
+	const float distance = 600.0f * EditorUI_Scale () * CLAMP (0.0f, dt, 0.1f);
+	IN_MoveEditorPointer (distance * ui.gamepad.axes.pointer_x, distance * ui.gamepad.axes.pointer_y);
+}
+
 void EditorUI_Update (void)
 {
 	if (!ui.active) return;
@@ -1354,12 +1472,25 @@ void EditorUI_Update (void)
 		ui.knife_pending = ui.knife_preview_valid = false;
 		EditorUI_SetStatus ("Knife cut cancelled: sector changed");
 	}
+	const float dt = ui.last_update > 0 ? (float)CLAMP (0.0, realtime - ui.last_update, 0.1) : 0.0f;
+	ui.last_update = realtime;
 	int x, y;
 	IN_GetMousePos (&x, &y);
-	EditorControls_Update (x, y);
+	if (EditorUI_GamepadFlyReticle ())
+	{
+		x = (int)EditorUI_CenterX ();
+		y = (int)EditorUI_CenterY ();
+	}
+	/* A stationary mouse does not take focus from menu navigation. */
+	const qboolean menu_focus = !ui.gamepad.click_key && !EditorControls_PointerCaptured () &&
+		(ui.gamepad.menu_keys || (ui.gamepad.axes.active && !ui.gamepad.pointer) ||
+		 (ui.gamepad.pointer && !IN_EditorMouseFocused ()));
+	EditorControls_Update (menu_focus ? -1 : x, menu_focus ? -1 : y);
+	if (EditorControls_BlocksEditor ())
+		ui.gamepad.up = ui.gamepad.down = false;
 	if (ui.perspective)
 	{
-		Editor3D_Update (x, y);
+		Editor3D_Update (x, y, dt);
 		ui.mouse_x = x; ui.mouse_y = y;
 		return;
 	}
@@ -1367,6 +1498,14 @@ void EditorUI_Update (void)
 	{
 		ui.center[EditorUI_HAxis ()] -= (x - ui.mouse_x) / ui.zoom;
 		ui.center[EditorUI_VAxis ()] += (y - ui.mouse_y) / ui.zoom;
+	}
+	if (EditorUI_GamepadCanMove ())
+	{
+		const float distance = (ui.gamepad.fast ? 640.0f : 320.0f) * dt / ui.zoom;
+		ui.center[EditorUI_HAxis ()] += ui.gamepad.axes.strafe * distance;
+		ui.center[EditorUI_VAxis ()] += ui.gamepad.axes.forward * distance;
+		const float zoom = (float)ui.gamepad.up - (float)ui.gamepad.down;
+		ui.zoom = CLAMP (EDITOR_MIN_ZOOM, ui.zoom * exp2f (2.0f * zoom * dt), EDITOR_MAX_ZOOM);
 	}
 	ui.mouse_x = x; ui.mouse_y = y;
 	if (ui.drag != EDIT_DRAG_NONE && ui.drag != EDIT_DRAG_PAN)
@@ -1987,13 +2126,63 @@ static void EditorUI_ActRecessFace (void *user) { (void)user; EditorUI_ExtrudeFa
 /* Make the selected face's material the current one, to put it elsewhere. */
 static bool EditorUI_CanPickMaterial (void *user)
 { (void)user; return EditorUI_FaceSelected (NULL) && ui.api.sector_face_material && ui.api.material_set_current; }
-static void EditorUI_ActPickMaterial (void *user)
+static void EditorUI_PickFaceMaterial (int sector, int face)
 {
-	(void)user;
-	const char *name = ui.api.sector_face_material (ui.api.context, EditorUI_Selected (), ui.sector_face);
+	const char *name = ui.api.sector_face_material (ui.api.context, sector, face);
 	if (!name || !ui.api.material_set_current (ui.api.context, name)) { EditorUI_SetStatus ("Could not read the face's material"); return; }
 	char message[EDITOR_MATERIAL_NAME_MAX + 16]; q_snprintf (message, sizeof (message), "Material: %s", name);
 	EditorUI_SetStatus (message);
+}
+static void EditorUI_ActPickMaterial (void *user)
+{
+	(void)user;
+	EditorUI_PickFaceMaterial (EditorUI_Selected (), ui.sector_face);
+}
+
+static qboolean EditorUI_TrackpadMaterialAim (int *x, int *y)
+{
+	if (!ui.active || !ui.perspective || !EditorUI_SectorMode () || ui.sector_mode != EDIT_SECTOR_FACE ||
+		ui.drag != EDIT_DRAG_NONE || ui.gamepad.click_key || EditorControls_BlocksEditor () || EditorControls_PointerCaptured ())
+		return false;
+	if (ui.gamepad.pointer)
+	{
+		if (!IN_EditorMouseFocused ()) return false;
+		IN_GetMousePos (x, y);
+	}
+	else
+	{
+		*x = (int)EditorUI_CenterX ();
+		*y = (int)EditorUI_CenterY ();
+	}
+	return EditorUI_InViewport (*x, *y) && !EditorControls_PointerBusyAt (*x, *y);
+}
+
+qboolean EditorUI_TrackpadMaterialsActive (void)
+{
+	int x, y;
+	return EditorUI_TrackpadMaterialAim (&x, &y);
+}
+
+qboolean EditorUI_TrackpadMaterial (qboolean apply)
+{
+	int x, y, face = -1;
+	if (!EditorUI_TrackpadMaterialAim (&x, &y)) return false;
+	ui.gamepad.used = ui.gamepad.axes.active = true;
+	vec3_t hit;
+	const int sector = Editor3D_Pick (x, y, hit, NULL, &face, EDIT_PICK_OPAQUE);
+	if (sector < 0 || face < 0)
+		EditorUI_SetStatus (apply ? "Aim at a face to apply the material" : "Aim at a face to pick its material");
+	else if (apply && ui.api.sector_apply_material)
+	{
+		char old_status[256];
+		q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
+		if (ui.api.sector_apply_material (ui.api.context, sector, face))
+			EditorUI_SetStatus ("Face material updated");
+		else EditorUI_FallbackError (old_status, "Could not apply the material");
+	}
+	else if (!apply && ui.api.sector_face_material && ui.api.material_set_current)
+		EditorUI_PickFaceMaterial (sector, face);
+	return true;
 }
 /* The player start goes under the aim point, on the ground in perspective. */
 static void EditorUI_ActPlaceSpawn (void *user)
@@ -2107,7 +2296,7 @@ size_t EditorUI_FormatShortcut (const editor_action_t *action, int index, char *
 	return EditorActions_FormatShortcut (action, index, EditorUI_KeyName, out, size);
 }
 
-qboolean EditorUI_KeyEvent (int key, qboolean down)
+static qboolean EditorUI_DispatchKey (int key, qboolean down)
 {
 	if (!ui.active) return false;
 	EditorUI_Update ();
@@ -2132,6 +2321,8 @@ qboolean EditorUI_KeyEvent (int key, qboolean down)
 		const editor_action_t *action = EditorActions_ForKey (key, (ui.ctrl ? EDITOR_ACTION_CTRL : 0) | (ui.shift ? EDITOR_ACTION_SHIFT : 0));
 		/* A bound key belongs to its action even while the action is unavailable. */
 		if (action) { ui.shortcut_dispatch = true; EditorActions_Run (action); ui.shortcut_dispatch = false; return true; }
+		if (key == K_MOUSE1 && ui.gamepad.additive_click && (EditorUI_Creating () || ui.sector_mode == EDIT_SECTOR_KNIFE))
+			return true;
 	}
 	if (ui.perspective)
 		return Editor3D_KeyEvent (key, down);
@@ -2161,13 +2352,14 @@ qboolean EditorUI_KeyEvent (int key, qboolean down)
 		if (down && ui.drag == EDIT_DRAG_NONE && EditorUI_InViewport (ui.mouse_x, ui.mouse_y))
 		{
 			const qboolean creating = EditorUI_Creating ();
+			const qboolean additive = EditorUI_AdditiveSelection ();
 			/* Ctrl is for choosing what is selected, also underneath an arrow. */
-			const int arrow = creating || ui.ctrl ? -1 : EditorUI_GizmoAxisAt (ui.mouse_x, ui.mouse_y);
+			const int arrow = creating || additive ? -1 : EditorUI_GizmoAxisAt (ui.mouse_x, ui.mouse_y);
 			if (arrow >= 0) { EditorUI_BeginGizmo (arrow); return true; }
 			vec3_t light = {0,0,0}; int point = creating ? -1 : EditorUI_PickPoint (ui.mouse_x, ui.mouse_y, light);
 			const int node = creating ? -1 : EditorUI_PickNode2D (ui.mouse_x, ui.mouse_y, point >= 0 && ui.api.point_select ? light : NULL);
 			if (node >= 0) { EditorUI_PressNode (node); return true; }
-			if (!ui.ctrl) EditorNodeInspector_Select (EDITOR_NODE_NONE);
+			if (!additive) EditorNodeInspector_Select (EDITOR_NODE_NONE);
 			if (point >= 0 && ui.api.point_select)
 			{
 				const qboolean toggled = EditorUI_PressItem ((editor_item_t){EDITOR_ITEM_POINT, point});
@@ -2185,7 +2377,7 @@ qboolean EditorUI_KeyEvent (int key, qboolean down)
 				int sector = EditorUI_PickVertex (ui.mouse_x, ui.mouse_y, &vertex, position);
 				if (sector >= 0)
 				{
-					if (ui.ctrl) { EditorUI_ToggleVertex (sector, vertex); EditorUI_ClearFaceSelection (); return true; }
+					if (additive) { EditorUI_ToggleVertex (sector, vertex); EditorUI_ClearFaceSelection (); return true; }
 					EditorUI_SelectVertexOnly (sector, vertex); EditorUI_ClearFaceSelection ();
 					ui.drag_index = sector; ui.sector_vertex = vertex;
 					ui.start_x = ui.mouse_x; ui.start_y = ui.mouse_y; ui.vertex_dragged = ui.vertex_snap = false;
@@ -2193,6 +2385,7 @@ qboolean EditorUI_KeyEvent (int key, qboolean down)
 					VectorCopy (position, ui.vertex_origin); VectorCopy (position, ui.vertex_preview);
 					ui.drag = EDIT_DRAG_VERTEX; return true;
 				}
+				if (ui.gamepad.additive_click) return true;
 			}
 			float x, y, hx, hy;
 			EditorUI_ScreenToWorld (ui.mouse_x, ui.mouse_y, &x, &y);
@@ -2207,7 +2400,7 @@ qboolean EditorUI_KeyEvent (int key, qboolean down)
 			else if (whole && !creating && EditorUI_CanMarquee ())
 			{
 				/* Empty space: a selection box, from the exact place pressed. */
-				ui.anchor_x = x; ui.anchor_y = y; ui.marquee_add = ui.ctrl;
+				ui.anchor_x = x; ui.anchor_y = y; ui.marquee_add = additive;
 				ui.drag = EDIT_DRAG_MARQUEE; return true;
 			}
 			else if (ui.api.select) ui.api.select (ui.api.context, hit);
@@ -2267,6 +2460,132 @@ qboolean EditorUI_KeyEvent (int key, qboolean down)
 		return true;
 	}
 	return true;
+}
+
+qboolean EditorUI_KeyEvent (int key, qboolean down)
+{
+	if (key == K_MOUSE1 || key == K_MOUSE2 || key == K_MOUSE3 || key == K_MWHEELUP || key == K_MWHEELDOWN)
+	{
+		if (ui.gamepad.click_key) return true;
+		EditorUI_MouseMoved (false);
+	}
+	return EditorUI_DispatchKey (key, down);
+}
+
+qboolean EditorUI_GamepadKey (int key, qboolean down)
+{
+	if (!ui.active) return false;
+	if (down && (key == K_ABUTTON || key == K_RTRIGGER) && EditorControls_PointerCaptured ()) return true;
+	if (down)
+		ui.gamepad.used = ui.gamepad.axes.active = true;
+
+	if (!down)
+	{
+		if (key == K_DPAD_UP) ui.gamepad.up = false;
+		if (key == K_DPAD_DOWN) ui.gamepad.down = false;
+		if (key == K_LTHUMB) ui.gamepad.fast = false;
+		if (key == K_ABUTTON || key == K_RTRIGGER)
+		{
+			if (key == ui.gamepad.click_key)
+			{
+				EditorUI_DispatchKey (K_MOUSE1, false);
+				ui.gamepad.click_key = 0;
+				ui.gamepad.additive_click = false;
+			}
+			return true;
+		}
+		return EditorControls_GamepadKey (key, false);
+	}
+	if (key == K_LTHUMB)
+	{
+		ui.gamepad.fast = true;
+		return true;
+	}
+
+	/* A pointer press owns the release. Avoid changing views or opening
+	 * the shell halfway through that gesture. */
+	if (ui.gamepad.click_key)
+	{
+		if (key == K_BBUTTON) EditorUI_CancelGamepadClick ();
+		return true;
+	}
+
+	if (key == K_RTHUMB)
+	{
+		if (ui.drag != EDIT_DRAG_NONE) return true;
+		ui.gamepad.pointer = !ui.gamepad.pointer;
+		ui.gamepad.menu_keys = false;
+		ui.gamepad.wait_pointer_stick = true;
+		return true;
+	}
+
+	const qboolean mouse_focused = IN_EditorMouseFocused ();
+	const qboolean can_point = !ui.gamepad.pointer || mouse_focused;
+	const qboolean shell = EditorControls_BlocksEditor ();
+	const qboolean pointer_click = key == K_ABUTTON && ui.gamepad.pointer && can_point && !EditorControls_WantsText () &&
+		(!ui.gamepad.menu_keys || !shell);
+	if (key != K_RTRIGGER && !pointer_click && EditorControls_GamepadKey (key, true))
+	{
+		if ((key >= K_DPAD_UP && key <= K_DPAD_RIGHT) || key == K_LSHOULDER || key == K_RSHOULDER || key == K_YBUTTON)
+			ui.gamepad.menu_keys = true;
+		return true;
+	}
+
+	switch (key)
+	{
+	case K_LSHOULDER:
+	case K_RSHOULDER:
+		if (ui.drag == EDIT_DRAG_NONE)
+			EditorActions_Run (EditorActions_Find (key == K_LSHOULDER ? "edit.undo" : "edit.redo"));
+		return true;
+	case K_ABUTTON:
+	case K_RTRIGGER:
+		if (ui.drag != EDIT_DRAG_NONE || !can_point || (key == K_RTRIGGER && shell && !mouse_focused)) return true;
+		ui.gamepad.menu_keys = false;
+		ui.gamepad.click_key = key;
+		ui.gamepad.additive_click = key == K_RTRIGGER && ui.gamepad.fast;
+		EditorUI_DispatchKey (K_MOUSE1, true);
+		return true;
+	case K_DPAD_UP:
+	case K_DPAD_DOWN:
+		if (ui.drag != EDIT_DRAG_NONE || EditorControls_PointerCaptured ()) return true;
+		if (ui.gamepad.pointer && can_point)
+		{
+			EditorUI_Update ();
+			if (EditorControls_ScrollInspector (ui.mouse_x, ui.mouse_y, key == K_DPAD_UP ? -48 : 48))
+				return true;
+		}
+		if (key == K_DPAD_UP) ui.gamepad.up = true;
+		else ui.gamepad.down = true;
+		return true;
+	case K_DPAD_LEFT:
+	case K_DPAD_RIGHT:
+		EditorActions_Run (EditorActions_Find (key == K_DPAD_LEFT ? "view.grid_smaller" : "view.grid_larger"));
+		return true;
+	case K_LTRIGGER:
+		if (ui.drag != EDIT_DRAG_NONE || EditorControls_PointerCaptured () || !can_point) return true;
+		EditorUI_Update ();
+		if (ui.gamepad.pointer && EditorControls_MouseButton (2, true, ui.mouse_x, ui.mouse_y))
+		{
+			EditorControls_MouseButton (2, false, ui.mouse_x, ui.mouse_y);
+			return true;
+		}
+		if (EditorUI_InViewport (ui.mouse_x, ui.mouse_y) && !EditorControls_PointerBusy ())
+		{
+			ui.context_x = ui.mouse_x;
+			ui.context_y = ui.mouse_y;
+			EditorUI_ContextClick ();
+		}
+		return true;
+	case K_BBUTTON:
+		if (!EditorUI_CancelGesture () && ui.drag == EDIT_DRAG_NONE)
+		{
+			EditorActions_Run (EditorActions_Find ("edit.select_none"));
+			EditorNodeInspector_Select (EDITOR_NODE_NONE);
+		}
+		return true;
+	default: return false;
+	}
 }
 
 /* Clamp every rectangle to the viewport because Draw_Fill has no scissor. */
@@ -2644,7 +2963,7 @@ static void EditorUI_DrawNodeModels (cb_context_t *cbx, const editor_model_view_
 		q_strlcpy (placement.model, m->model, sizeof (placement.model));
 		vec3_t origin, pivot; EditorUI_NodeMarkerAt (m, origin, pivot);
 		for (unsigned a = 0; a < 3; ++a) { placement.origin[a] = origin[a]; placement.angles[a] = m->angles[a]; }
-		placement.modelscale = 1; placement.automap_color = -1;
+		placement.modelscale = m->scale; placement.automap_color = -1;
 		EditorModelPreview_Draw (cbx, &placement, view);
 	}
 }
@@ -2753,12 +3072,45 @@ static void EditorUI_DrawNodes (cb_context_t *cbx)
 	for (size_t i = 0; i < count; ++i)
 		EditorUI_Text (cbx, x, y + (float)i * step, lines[i]);
 }
+
+static void EditorUI_DrawGamepad (cb_context_t *cbx)
+{
+	if (!EditorUI_GamepadUsed ()) return;
+	const qboolean shell = EditorControls_BlocksEditor ();
+	const float scale = EditorUI_Scale ();
+	GL_SetCanvas (cbx, CANVAS_DEFAULT);
+	if (!shell)
+	{
+		const float x = EditorUI_Left () + 8.0f * scale, y = EditorUI_Top () + 8.0f * scale;
+		const char *hint = ui.gamepad.pointer ? "Pointer   R3 Fly   Y File Menu   View+Menu Play" : "Fly   R3 Pointer   Y File Menu   View+Menu Play";
+		const float width = Draw_UITextWidth (hint, strlen (hint), EDITOR_TEXT_EM * scale);
+		EditorUI_FillClipped (cbx, x - 3.0f * scale, y - 2.0f * scale, width + 6.0f * scale, 15.0f * scale, 0, 0.65f);
+		EditorUI_Text (cbx, x, y, hint);
+	}
+	if (EditorUI_GamepadFlyReticle ())
+	{
+		const float x = floorf (EditorUI_CenterX ()), y = floorf (EditorUI_CenterY ());
+		Draw_FillRGBA (cbx, x - 6, y - 1, 13, 3, 0, 0, 0, 0.9f);
+		Draw_FillRGBA (cbx, x - 1, y - 6, 3, 13, 0, 0, 0, 0.9f);
+		Draw_FillRGBA (cbx, x - 5, y, 11, 1, 1, 1, 1, 1);
+		Draw_FillRGBA (cbx, x, y - 5, 1, 11, 1, 1, 1, 1);
+	}
+}
+
 void EditorUI_Draw (cb_context_t *cbx)
 {
 	if (!ui.active) return;
 	EditorUI_RefreshShownSelection ();
 	EditorUI_PreparePortalEdges ();
-	if (ui.perspective) { Editor3D_Draw (cbx); EditorUI_DrawGizmo (cbx); EditorUI_DrawNodes (cbx); EditorControls_Draw (cbx); return; }
+	if (ui.perspective)
+	{
+		Editor3D_Draw (cbx);
+		EditorUI_DrawGizmo (cbx);
+		EditorUI_DrawNodes (cbx);
+		EditorControls_Draw (cbx);
+		EditorUI_DrawGamepad (cbx);
+		return;
+	}
 	const int h = EditorUI_HAxis (), v = EditorUI_VAxis ();
 	GL_SetCanvas (cbx, CANVAS_DEFAULT);
 	R_BindGraphicsPipeline (cbx, PIPELINE_BASIC_BLEND);
@@ -2852,6 +3204,7 @@ void EditorUI_Draw (cb_context_t *cbx)
 	EditorUI_DrawGizmo (cbx);
 	EditorUI_DrawNodes (cbx);
 	EditorControls_Draw (cbx);
+	EditorUI_DrawGamepad (cbx);
 }
 
 /* The perspective view clips convex source faces before projection.  Keeping
@@ -3102,15 +3455,20 @@ static int Editor3D_PickNode (int x, int y, const float *point)
 	int count = ui_node_count;
 	memcpy (candidates, ui_nodes, (size_t)count * sizeof (candidates[0]));
 	vec3_t ray, forward, right, up; Editor3D_Ray ((float)x, (float)y, ray); Editor3D_Basis (forward, right, up);
-	/* each marker is a box of 10 pixels' half size at its distance, at least 2 units */
+	/* The origin marker is 10 pixels across either side, at least 2 units.
+	 * A scaled model with explicit bounds can also be picked through its box. */
 	const float per_unit = 10.0f / Editor3D_Focal ();
 	while (count > 0)
 	{
-		const int found = EditorNodeMarkers_Pick3D (candidates, (size_t)count, ui.camera, ray, 2.0f, per_unit, NULL);
+		float hit_distance;
+		const int found = EditorNodeMarkers_Pick3D (candidates, (size_t)count, ui.camera, ray, 2.0f, per_unit, &hit_distance);
 		if (found < 0) return -1;
-		vec3_t delta; VectorSubtract (candidates[found].origin, ui.camera, delta);
+		vec3_t at, delta; VectorCopy (candidates[found].origin, at);
+		if (candidates[found].has_box && candidates[found].scale != 1.0f && hit_distance > EDITOR3D_NEAR)
+			VectorMA (ui.camera, hit_distance / sqrtf (DotProduct (ray, ray)), ray, at);
+		VectorSubtract (at, ui.camera, delta);
 		const float depth = DotProduct (delta, forward);
-		if (depth >= EDITOR3D_NEAR && Editor3D_PointVisible (candidates[found].origin))
+		if (depth >= EDITOR3D_NEAR && Editor3D_PointVisible (at))
 		{
 			if (point)
 			{
@@ -3132,7 +3490,7 @@ static void EditorUI_PressNode (int index)
 	EditorUI_ResetFaceCycle ();
 	ui.knife_pending = ui.knife_preview_valid = false;
 	ui.drag_group = false;
-	if (ui.ctrl)
+	if (EditorUI_AdditiveSelection ())
 	{
 		EditorNodeInspector_Select (EditorNodeInspector_Selected () == m->id ? EDITOR_NODE_NONE : m->id);
 		EditorUI_SnapshotNodes ();
@@ -3193,12 +3551,18 @@ static void EditorUI_DrawNodeMarkers (cb_context_t *cbx)
 		}
 		if (m->has_box)
 		{
-			/* the Model's bounds, moved with a drag as the marker is */
-			float x0, y0, x1, y1;
-			EditorUI_WorldToScreen (m->mins[h] + origin[h] - m->origin[h], m->mins[v] + origin[v] - m->origin[v], &x0, &y0);
-			EditorUI_WorldToScreen (m->maxs[h] + origin[h] - m->origin[h], m->maxs[v] + origin[v] - m->origin[v], &x1, &y1);
-			EditorUI_DrawTopLine (cbx, x0, y0, x1, y0, color); EditorUI_DrawTopLine (cbx, x1, y0, x1, y1, color);
-			EditorUI_DrawTopLine (cbx, x1, y1, x0, y1, color); EditorUI_DrawTopLine (cbx, x0, y1, x0, y0, color);
+			vec3_t corners[8];
+			float pixels[8][2];
+			EditorNodeMarkers_BoxCorners (m, origin, corners);
+			for (int corner = 0; corner < 8; ++corner)
+				EditorUI_WorldToScreen (corners[corner][h], corners[corner][v], &pixels[corner][0], &pixels[corner][1]);
+			for (int corner = 0; corner < 8; ++corner)
+				for (int bit = 1; bit < 8; bit <<= 1)
+				{
+					if (corner & bit) continue;
+					const float *from = pixels[corner], *to = pixels[corner | bit];
+					if (from[0] != to[0] || from[1] != to[1]) EditorUI_DrawTopLine (cbx, from[0], from[1], to[0], to[1], color);
+				}
 		}
 		const float r = (m->selected ? 8.0f : 6.0f) * scale;
 		if (x < EditorUI_Left () - r || x > EditorUI_Right () + r || y < EditorUI_Top () - r || y > EditorUI_Bottom () + r) continue;
@@ -3244,18 +3608,15 @@ static void Editor3D_DrawNodeMarkers (cb_context_t *cbx)
 		}
 		if (m->has_box)
 		{
-			/* the Model's bounds: twelve edges */
-			vec3_t lo, hi;
-			for (int k = 0; k < 3; ++k) { lo[k] = m->mins[k] + origin[k] - m->origin[k]; hi[k] = m->maxs[k] + origin[k] - m->origin[k]; }
-			for (int e = 0; e < 12; ++e)
-			{
-				const int axis = e / 4, a = (axis + 1) % 3, b = (axis + 2) % 3;
-				vec3_t p, q; float edge[2][3];
-				p[axis] = lo[axis]; q[axis] = hi[axis];
-				p[a] = q[a] = (e & 1) ? hi[a] : lo[a];
-				p[b] = q[b] = (e & 2) ? hi[b] : lo[b];
-				if (Editor3D_ProjectEdge (p, q, edge)) Editor3D_Line (cbx, edge[0], edge[1], color);
-			}
+			vec3_t corners[8];
+			EditorNodeMarkers_BoxCorners (m, origin, corners);
+			for (int corner = 0; corner < 8; ++corner)
+				for (int bit = 1; bit < 8; bit <<= 1)
+				{
+					float edge[2][3];
+					if (!(corner & bit) && Editor3D_ProjectEdge (corners[corner], corners[corner | bit], edge))
+						Editor3D_Line (cbx, edge[0], edge[1], color);
+				}
 		}
 		float c[3]; if (!Editor3D_ProjectPoint (origin, c)) continue;
 		const float r = (m->selected ? 8.0f : 6.0f) * scale;
@@ -3482,7 +3843,7 @@ static void Editor3D_UpdateDrag (void)
 				ui.vertex_preview[i] = fabsf (hit[i] - ui.drag_point[i]) > 0.0001f ? EditorUI_Snap (raw[i]) : ui.vertex_origin[i];
 	}
 }
-static void Editor3D_Update (int x, int y)
+static void Editor3D_Update (int x, int y, float dt)
 {
 	if (ui.face_press.valid)
 	{
@@ -3496,20 +3857,31 @@ static void Editor3D_Update (int x, int y)
 		ui.yaw -= (x - ui.mouse_x) * 0.005f;
 		ui.pitch = CLAMP (-1.53f, ui.pitch - (y - ui.mouse_y) * 0.005f, 1.53f);
 	}
-	double dt = ui.last_update > 0 ? realtime - ui.last_update : 0;
-	ui.last_update = realtime;
-	dt = CLAMP (0.0, dt, 0.1);
-	float speed = (ui.shift ? 640.0f : 320.0f) * (float)dt;
+	const qboolean gamepad = EditorUI_GamepadCanMove ();
+	const float speed = (ui.shift || (gamepad && ui.gamepad.fast) ? 640.0f : 320.0f) * dt;
 	float forward = (float)ui.move_forward - (float)ui.move_back;
 	float right = (float)ui.move_right - (float)ui.move_left;
-	if (speed != 0 && (forward || right || ui.move_up != ui.move_down)) EditorUI_ResetFaceCycle ();
+	float up = (float)ui.move_up - (float)ui.move_down;
+	if (gamepad)
+	{
+		forward = CLAMP (-1.0f, forward + ui.gamepad.axes.forward, 1.0f);
+		right = CLAMP (-1.0f, right + ui.gamepad.axes.strafe, 1.0f);
+		up = CLAMP (-1.0f, up + (float)ui.gamepad.up - (float)ui.gamepad.down, 1.0f);
+		if (!ui.gamepad.pointer && dt && (ui.gamepad.axes.yaw_rate || ui.gamepad.axes.pitch_rate))
+		{
+			ui.yaw = fmodf (ui.yaw - DEG2RAD (ui.gamepad.axes.yaw_rate * dt), (float)(2 * M_PI));
+			ui.pitch = CLAMP (-1.53f, ui.pitch - DEG2RAD (ui.gamepad.axes.pitch_rate * dt), 1.53f);
+			EditorUI_ResetFaceCycle ();
+		}
+	}
+	if (speed != 0 && (forward || right || up)) EditorUI_ResetFaceCycle ();
 	/* Forward and back fly along the view direction, pitch included; strafing
 	 * stays level and Q/E move along world Z, so they remain usable when
 	 * looking straight up or down. */
 	vec3_t view_forward, view_right, view_up; Editor3D_Basis (view_forward, view_right, view_up);
 	VectorMA (ui.camera, speed * forward, view_forward, ui.camera);
 	VectorMA (ui.camera, speed * right, view_right, ui.camera);
-	ui.camera[2] += speed * ((float)ui.move_up - (float)ui.move_down);
+	ui.camera[2] += speed * up;
 	ui.mouse_x = x; ui.mouse_y = y;
 	if (ui.sector_mode == EDIT_SECTOR_KNIFE)
 	{
@@ -3576,14 +3948,15 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 	}
 	if (key == K_MOUSE1)
 	{
+		const qboolean additive = EditorUI_AdditiveSelection ();
 		if (down && ui.drag == EDIT_DRAG_NONE && !EditorUI_Creating () && EditorUI_InViewport (ui.mouse_x, ui.mouse_y))
 		{
-			const int arrow = ui.ctrl ? -1 : EditorUI_GizmoAxisAt (ui.mouse_x, ui.mouse_y);
+			const int arrow = additive ? -1 : EditorUI_GizmoAxisAt (ui.mouse_x, ui.mouse_y);
 			if (arrow >= 0) { EditorUI_BeginGizmo (arrow); return true; }
 			vec3_t position; int point = Editor3D_PickPoint (ui.mouse_x, ui.mouse_y, position);
 			const int node = Editor3D_PickNode (ui.mouse_x, ui.mouse_y, point >= 0 && ui.api.point_select ? position : NULL);
 			if (node >= 0) { EditorUI_PressNode (node); return true; }
-			if (!ui.ctrl) EditorNodeInspector_Select (EDITOR_NODE_NONE);
+			if (!additive) EditorNodeInspector_Select (EDITOR_NODE_NONE);
 			if (point >= 0 && ui.api.point_select)
 			{
 				const qboolean toggled = EditorUI_PressItem ((editor_item_t){EDITOR_ITEM_POINT, point});
@@ -3653,9 +4026,9 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 					{
 						if (ui.api.select) ui.api.select (ui.api.context, edge_sector);
 						ui.drag_index = edge_sector; EditorUI_ClearVertexSelection ();
-						if (ui.ctrl) EditorUI_ToggleEdge (edge_sector, edge_face, edge);
+						if (additive) EditorUI_ToggleEdge (edge_sector, edge_face, edge);
 						else EditorUI_SelectEdgeOnly (edge_sector, edge_face, edge);
-						if (!ui.ctrl && ui.sector_edge >= 0)
+						if (!additive && ui.sector_edge >= 0)
 						{
 							vec3_t ray, right, up;
 							Editor3D_Basis (ui.drag_normal, right, up);
@@ -3669,7 +4042,7 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 							}
 						}
 					}
-					else if (!ui.ctrl) EditorUI_ClearEdgeSelection ();
+					else if (!additive) EditorUI_ClearEdgeSelection ();
 					return true;
 				}
 				int polygon = -1, face = -1;
@@ -3677,9 +4050,9 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 				/* Repeated clicks in one spot cycle the faces under the
 				 * pointer. Ctrl does that too when the click repeats on the
 				 * same spot, and otherwise collects faces into a selection. */
-				qboolean cycle = face_mode && Editor3D_ShouldCycleFace (ui.mouse_x, ui.mouse_y);
-				qboolean repeat = cycle && !ui.ctrl;
-				qboolean ctrl_cycle = cycle && ui.ctrl;
+				qboolean cycle = face_mode && !ui.gamepad.additive_click && Editor3D_ShouldCycleFace (ui.mouse_x, ui.mouse_y);
+				qboolean repeat = cycle && !additive;
+				qboolean ctrl_cycle = cycle && additive;
 				int previous_sector = EditorUI_Selected (), previous_face = ui.sector_face;
 				/* Preserve the current hit on press so a drag still moves the
 				 * face the user saw. Advance a repeated click only on release. */
@@ -3692,13 +4065,14 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 					ui.face_press_cycle = repeat && selected == previous_sector && face == previous_face;
 				}
 				else EditorUI_ResetFaceCycle ();
+				if (face_mode && selected < 0 && ui.gamepad.additive_click) return true;
 				if (sectors && ui.sector_mode == EDIT_SECTOR_VERTEX && selected < 0) selected = EditorUI_Selected ();
 				/* Whole volumes can be collected into a selection; the face
 				 * tool can collect faces. */
 				const qboolean whole = !sectors || ui.sector_mode == EDIT_SECTOR_VOLUME;
 				ui.drag_group = false;
 				if (whole && selected >= 0) { if (EditorUI_PressItem ((editor_item_t){EDITOR_ITEM_VOLUME, selected})) return true; }
-				else if (whole && ui.ctrl && EditorUI_MultiSelect ()) return true; /* Ctrl on nothing keeps the selection */
+				else if (whole && additive && EditorUI_MultiSelect ()) return true; /* An empty additive click keeps the selection. */
 				else if (ui.api.select) ui.api.select (ui.api.context, selected);
 				ui.drag_index = selected;
 				if (selected >= 0 && sectors && ui.sector_mode == EDIT_SECTOR_FACE)
@@ -3706,12 +4080,12 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 					EditorUI_ClearVertexSelection ();
 					if (face >= 0)
 					{
-						if (ui.ctrl && !ctrl_cycle) EditorUI_ToggleFace (selected, face);
+						if (additive && !ctrl_cycle) EditorUI_ToggleFace (selected, face);
 						else EditorUI_SelectFaceOnly (selected, face);
 					}
 					/* A plain click on the face also arms its normal drag;
 					 * Ctrl only changes which faces are selected. */
-					if (!ui.ctrl && ui.sector_face >= 0 && ui.api.brush_face_vertices)
+					if (!additive && ui.sector_face >= 0 && ui.api.brush_face_vertices)
 					{
 						vec3_t verts[EDITOR3D_MAX_FACE], a, b;
 						int n = ui.api.brush_face_vertices (ui.api.context, selected, polygon, verts, EDITOR3D_MAX_FACE);
@@ -3734,7 +4108,7 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 					ui.sector_face = -1;
 					if (vertex >= 0)
 					{
-						if (ui.ctrl) { EditorUI_ToggleVertex (selected, vertex); return true; }
+						if (additive) { EditorUI_ToggleVertex (selected, vertex); return true; }
 						EditorUI_SelectVertexOnly (selected, vertex);
 						ui.drag_index = selected; ui.sector_vertex = vertex;
 						vec3_t ray, right, up;
@@ -3745,7 +4119,7 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 							ui.start_x = ui.mouse_x; ui.start_y = ui.mouse_y; ui.vertex_snap = ui.vertex_dragged = false;
 						}
 					}
-					else if (!ui.ctrl) { EditorUI_ClearVertexSelection (); EditorUI_SetStatus ("Click near a visible vertex"); }
+					else if (!additive) { EditorUI_ClearVertexSelection (); EditorUI_SetStatus ("Click near a visible vertex"); }
 				}
 				else if (selected >= 0 && ui.api.brush_bounds && ui.api.brush_bounds (ui.api.context, selected, ui.original_mins, ui.original_maxs))
 				{

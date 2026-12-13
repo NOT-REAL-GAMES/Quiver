@@ -63,6 +63,8 @@ void IN_HideCursor ();
 
 // returns the current mouse position in display pixels (vid.width/vid.height space)
 void IN_GetMousePos (int *outx, int *outy);
+qboolean IN_EditorMouseFocused (void);
+void IN_MoveEditorPointer (float dx, float dy);
 
 // converts window coordinates to display pixels (vid.width/vid.height space)
 void IN_ScaleMouseCoords (float x, float y, int *outx, int *outy);

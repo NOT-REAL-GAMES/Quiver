@@ -16,7 +16,6 @@ import tempfile
 import time
 
 import bench_meshlets as bench
-import smoke_sector_props_editor  # Installs the editor-console input shim.
 
 
 def check_game_arguments():
@@ -73,6 +72,8 @@ def main():
     if sys.argv[1:] == ['--check-arguments']:
         check_game_arguments()
         return
+    import smoke_sector_props_editor  # Installs the editor-console input shim.
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
     parser.add_argument('--basedir', type=Path, required=True)
@@ -135,10 +136,9 @@ def main():
             earlier = set(work.glob('__quiver_editor_*'))
             start = len(engine.text())
             # Nondefault filters used to trigger sampler creation before the child had a Vulkan device.
-            setup = 'vid_filter 0\nvid_anisotropic 0\n'
-            if method:
-                setup += (f'r_width 640\nr_height 360\nr_upscalefilter 2\nr_tent 2\nr_kru_tent {method}\n'
-                          'vid_fsaa 0\nwait\nwait\n')
+            setup = ('vid_filter 0\nvid_anisotropic 0\n'
+                     'r_width 520\nr_height 300\nr_upscalefilter 0\nr_tent 1\n'
+                     f'r_kru_tent {method}\n')
             command(setup + 'editor_play')
             engine.wait(lambda text: 'Scripted playtest started' in text, start)
             packages = list(set(work.glob('__quiver_editor_*')) - earlier)
@@ -149,10 +149,11 @@ def main():
             settings = (packages[0] / 'quiver_playtest_render.cfg').read_text().splitlines()
             if 'vid_filter "0"' not in settings or 'vid_anisotropic "0"' not in settings:
                 raise RuntimeError('playtest did not inherit the editor texture filters')
-            if method:
-                for name, value in (('r_upscalefilter', 2), ('r_tent', 2), ('r_kru_tent', method)):
-                    if f'{name} "{value}"' not in settings:
-                        raise RuntimeError(f'playtest did not inherit {name}')
+            profile = {'vid_fullscreen': 1, 'vid_desktopfullscreen': 1, 'vid_fsaa': 0,
+                       'r_width': -2, 'r_height': -2, 'r_upscalefilter': 2, 'r_tent': 2, 'r_kru_tent': method}
+            for name, value in profile.items():
+                if f'{name} "{value}"' not in settings:
+                    raise RuntimeError(f'playtest profile missing {name} {value}: {settings}')
             children_file = Path(f'/proc/{engine.process.pid}/task/{engine.process.pid}/children')
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
@@ -174,8 +175,12 @@ def main():
                 expected = 'spatial' if method == 1 else 'temporal'
                 log = engine.text()[start:]
                 child_log = log[log.index('Scripted playtest started'):]
-                if f'640x360 to 1280x720 with {expected} 2x TENT' not in child_log:
+                extent = re.search(rf'KRU temporal upscale: (\d+)x(\d+) to (\d+)x(\d+) with {expected} 2x TENT', child_log)
+                if not extent:
                     raise RuntimeError(f'child failed to activate {expected} 2x TENT')
+                iw, ih, ow, oh = map(int, extent.groups())
+                if iw * 2 != ow or ih * 2 != oh:
+                    raise RuntimeError(f'child did not render at half its actual output size: {extent[0]}')
             if args.stress_map:
                 engine.wait(lambda text: 'ECS stress: scripted local visuals active (32768 markers)' in text, start)
             # The child belongs to the isolated harness; stop it before closing the parent.
@@ -189,6 +194,8 @@ def main():
         engine.wait(lambda text: 'Script compilation failed' in text, start)
         if 'Scripted playtest started' in engine.text()[start:]:
             raise RuntimeError('invalid script launched a stale playtest')
+        # Save the isolated map so a clean shutdown won't stop at the editor's save prompt.
+        command('editor_save scripted_smoke')
         print('PASS: world script, inherited mod assets, isolated child playtest, and compile failure', flush=True)
     finally:
         if child is not None:
@@ -198,7 +205,11 @@ def main():
                 pass
         if engine.process.poll() is None:
             engine.process.terminate()
-            engine.process.wait(timeout=10)
+            try:
+                engine.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                engine.process.kill()
+                engine.process.wait(timeout=5)
         engine.close()
 
 

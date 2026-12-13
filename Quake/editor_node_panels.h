@@ -26,7 +26,6 @@
 #include "editor_node.h"
 #include "ui_control.h"
 
-#define EDITOR_NODE_PANELS_MODELS	256
 #define EDITOR_NODE_PANELS_PATH		64
 #define EDITOR_NODE_PANELS_TEMPLATES 64
 
@@ -45,8 +44,8 @@ typedef struct
 	bool (*place) (void *user, float origin[3]);
 	/* The Hierarchy chose a node (or none): the map's own selection is let go. */
 	void (*selected) (void *user, editor_node_id_t id);
-	/* Model paths to pick from, at most max; how many. Optional. */
-	size_t (*models) (void *user, char paths[][EDITOR_NODE_PANELS_PATH], size_t max);
+	/* Open the host's model browser for the given node. Optional. */
+	void (*browse_model) (void *user, editor_node_id_t id);
 	/* Template names to place, at most max; how many. Optional. */
 	size_t (*templates) (void *user, char names[][EDITOR_NODE_PANELS_PATH], size_t max);
 	/* Place a template's node at `origin`; its id or EDITOR_NODE_NONE. Optional. */
@@ -61,6 +60,8 @@ typedef struct
 	 * (EditorNodePanels_SetTab). `tab` is told of a click on either. Optional. */
 	const char *other_tab;
 	void (*tab) (void *user, int tab);
+	/* Bounds in the model's original coordinates. Optional. */
+	bool (*model_bounds) (void *user, const char *path, float mins[3], float maxs[3]);
 } editor_node_panels_host_t;
 
 /* Builds the panels into two containers the caller made and sizes (any

@@ -30,14 +30,16 @@ PREFIX = r'''
 client_state_t cl;
 refdef_t r_refdef;
 vec3_t vright,vup,vpn;
+int glwidth=641, glheight=361;
 cvar_t cl_gun_fovscale,cl_gun_x,cl_gun_y,cl_gun_z,gl_fullbrights;
 static qmodel_t model;
 static aliashdr_t *native_header,*replacement_header;
 static gltexture_t base,other_phase,fullbright;
 gltexture_t *nulltexture=&base;
-static unsigned loads,draws,scissors,restores,canvases;
+static unsigned loads,draws,scissors,restores,canvases,clears;
+static int expected_skin=1;
 static qboolean drawing,missing,pipelines=true;
-static VkRect2D last_scissor,draw_scissor;
+static VkRect2D last_scissor,draw_scissor,clear_rect;
 static float last_matrix[16],last_projection[16];
 static aliashdr_t *last_header;
 static qboolean last_cutout;
@@ -63,10 +65,16 @@ void GL_SetCanvas(cb_context_t *cbx,canvastype canvas) {
 VKAPI_ATTR void VKAPI_CALL vkCmdSetScissor(VkCommandBuffer cb,uint32_t first,uint32_t count,const VkRect2D *rect) {
  (void)cb;assert(!first && count==1);last_scissor=*rect;++scissors;
 }
+VKAPI_ATTR void VKAPI_CALL vkCmdClearAttachments(VkCommandBuffer cb,uint32_t count,const VkClearAttachment *attachment,
+ uint32_t rect_count,const VkClearRect *rect) {
+ (void)cb;assert(drawing && count==1 && rect_count==1 && attachment->aspectMask==VK_IMAGE_ASPECT_DEPTH_BIT);
+ assert(attachment->clearValue.depthStencil.depth==0 && rect->baseArrayLayer==0 && rect->layerCount==1);
+ clear_rect=rect->rect;++clears;
+}
 static void GL_DrawAliasFrame(cb_context_t *cbx,entity_t *entity,aliashdr_t *header,lerpdata_t pose,
  gltexture_t *texture,gltexture_t *emission,float matrix[16],float alpha,qboolean cutout,
  vec3_t shade,vec3_t color,int showtris,const float *projection) {
- assert(drawing && cbx->subpass_type==SUBPASS_UI && entity->model==&model && entity->skinnum==1);
+ assert(drawing && cbx->subpass_type==SUBPASS_UI && entity->model==&model && entity->skinnum==expected_skin);
  assert(!pose.pose1 && !pose.pose2 && !pose.blend && alpha==1 && !showtris);
  assert(texture==&base && emission==(gl_fullbrights.value?&fullbright:NULL));
  assert(color[0]>0 && color[1]==color[0] && color[2]==color[0]);
@@ -80,7 +88,7 @@ BODY = function('Quake/common.c', 'int q_strcasecmp (')
 BODY += function('Quake/common.c', 'const char *COM_FileGetExtension (')
 BODY += function('Quake/gl_model.c', 'void *Mod_Extradata_Exact (')
 BODY += ''.join(function('Quake/mathlib.c', signature) for signature in (
-    'void VectorMA (', 'void IdentityMatrix (', 'void MatrixMultiply (', 'void RotationMatrix (',
+    'void AngleVectors (', 'void VectorMA (', 'void IdentityMatrix (', 'void MatrixMultiply (', 'void RotationMatrix (',
     'void TranslationMatrix (', 'void ScaleMatrix ('))
 BODY += function('Quake/gl_rmain.c', 'void R_RotateForEntityScale (')
 BODY += function('Quake/r_alias.c', 'static void R_AliasModelMatrix (')
@@ -196,7 +204,40 @@ static void assets_and_draw(void) {
  EditorModelPreview_Clear();assert(!record(&cbx,&placement,&view));
  free(native_header);free(replacement_header);
 }
-int main(void) { projection();assets_and_draw();puts("PASS: editor model projection, frame0 materials, exact asset reload and scoped draw state");return 0; }
+static void browser(void) {
+ const char *path="progs/preview.mdl";
+ memset(&model,0,sizeof(model));strcpy(model.name,path);model.type=mod_alias;
+ const vec3_t low={-8,35,-25},high={13,84,178};
+ VectorCopy(low,model.mins);VectorCopy(high,model.maxs);
+ aliashdr_t *asset=header(PV_QUAKE1);asset->gltextures[0][0]=&base;
+ model.extradata[PV_QUAKE1]=(byte *)asset;
+ expected_skin=0;gl_fullbrights.value=0;
+ cb_context_t cbx={.subpass_type=SUBPASS_UI,.current_canvas=CANVAS_DEFAULT};
+ assert(!clears && !EditorModelPreview_DrawBrowser(&cbx,100,48,420,329));
+ EditorModelPreview_SetBrowserModel(path);EditorModelPreview_BeginFrame();
+ const unsigned before_loads=loads;
+ drawing=true;assert(EditorModelPreview_DrawBrowser(&cbx,100,48,420,329));drawing=false;
+ assert(loads==before_loads && clears==1 && last_header==asset);
+ assert(clear_rect.offset.x==100 && clear_rect.offset.y==48 && clear_rect.extent.width==320 && clear_rect.extent.height==281);
+ assert(!memcmp(&draw_scissor,&clear_rect,sizeof(clear_rect)));
+ assert(last_scissor.offset.x==0 && last_scissor.offset.y==0 && last_scissor.extent.width==641 && last_scissor.extent.height==361);
+ editor_model_view_t view;memcpy(view.projection,last_projection,sizeof(view.projection));
+ for(int corner=0;corner<8;++corner) {
+  vec3_t point;
+  for(int axis=0;axis<3;++axis)point[axis]=(corner&(1<<axis))?high[axis]:low[axis];
+  float out[4];clip(&view,point,out);assert(out[3]>1);
+  const float x=(out[0]/out[3]+1)*glwidth*.5f,y=(out[1]/out[3]+1)*glheight*.5f;
+  assert(x>100 && x<420 && y>48 && y<329);
+ }
+ EditorModelPreview_SetBrowserModel(NULL);EditorModelPreview_BeginFrame();
+ assert(loads==before_loads && !EditorModelPreview_DrawBrowser(&cbx,100,48,420,329) && clears==1);
+ EditorModelPreview_SetBrowserModel("maps/start.BSP");EditorModelPreview_BeginFrame();
+ assert(loads==before_loads && !EditorModelPreview_DrawBrowser(&cbx,100,48,420,329) && clears==1);
+ EditorModelPreview_SetBrowserModel(path);model.type=mod_brush;EditorModelPreview_BeginFrame();
+ assert(!EditorModelPreview_DrawBrowser(&cbx,100,48,420,329) && clears==1);
+ EditorModelPreview_Clear();free(asset);
+}
+int main(void) { projection();assets_and_draw();browser();puts("PASS: editor model projection, frame0 materials, exact asset reload and scoped browser preview");return 0; }
 '''
 
 with tempfile.TemporaryDirectory(prefix='editor-model-preview-') as directory:

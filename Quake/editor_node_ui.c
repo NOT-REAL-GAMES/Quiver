@@ -4,6 +4,7 @@
 #include "editor_node_inspector.h"
 #include "editor_node_fields.h"
 #include "editor_node_template.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -269,6 +270,29 @@ bool EditorNodeUI_SetField (editor_node_id_t id, const char *key, const char *te
 	const bool ok = EditorNodeFields_Set (&node_doc, id, key, text, error, error_size, note, note_size);
 	NodeUI_EndStep (before, id);
 	return ok;
+}
+
+bool EditorNodeUI_SetModelBounds (editor_node_id_t id, const float mins[3], const float maxs[3])
+{
+	editor_node_t *node = EditorNode_Get (EditorNodeUI_Document (), id);
+	editor_comp_model_t *model = node ? EditorNode_GetComponent (node, EDITOR_COMP_MODEL) : NULL;
+	if (!model || !mins || !maxs) return false;
+	bool changed = false;
+	for (int i = 0; i < 3; ++i)
+	{
+		if (!isfinite (mins[i]) || !isfinite (maxs[i]) || mins[i] >= maxs[i]) return false;
+		changed |= model->mins[i] != mins[i] || model->maxs[i] != maxs[i];
+	}
+	if (!changed) return true;
+
+	char *before = EditorNodeUI_BeginStep ();
+	if (!before) return false;
+	const editor_comp_model_t previous = *model;
+	memcpy (model->mins, mins, sizeof (model->mins));
+	memcpy (model->maxs, maxs, sizeof (model->maxs));
+	if (NodeUI_EndStep (before, id)) return true;
+	*model = previous;
+	return false;
 }
 
 /* The document as a step's text has it, keeping the history. */

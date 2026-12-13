@@ -99,6 +99,24 @@ static void EditorControls_Text (void *user, float x, float y, const char *text,
 	const float s = controls.scale, pixels[4] = {clip.x * s, clip.y * s, clip.width * s, clip.height * s};
 	Draw_UIText (controls.cbx, x * s, y * s, EDITOR_CONTROLS_EM * s, text, pixels, color.r, color.g, color.b, color.a);
 }
+void EditorControls_DrawBrowserModel (ui_control_t *control, ui_rect_t rect, ui_rect_t clip, void *user)
+{
+	(void)control; (void)user;
+	if (!controls.cbx || clip.width <= 0 || clip.height <= 0) return;
+	EditorControls_Rect (NULL, rect, clip, (ui_color_t){0.10f, 0.11f, 0.13f, 1});
+
+	const editor_ui_adapter_t *api = EditorUI_Adapter ();
+	const char *path = EditorDialogs_ModelPreviewPath ();
+	if (path && api->model_preview_draw)
+	{
+		const int left = (int)q_max (0.f, EditorControls_Pixel (clip.x));
+		const int top = (int)q_max (0.f, EditorControls_Pixel (clip.y));
+		const int right = (int)q_min ((float)glwidth, EditorControls_Pixel (clip.x + clip.width));
+		const int bottom = (int)q_min ((float)glheight, EditorControls_Pixel (clip.y + clip.height));
+		if (api->model_preview_draw (controls.cbx, left, top, right, bottom)) return;
+	}
+	EditorControls_Text (NULL, rect.x + 8, rect.y + 8, path ? "Preview unavailable" : "No model selected", clip, controls.theme.text_dim);
+}
 /* A picture in a grid: a material's thumbnail, as large as fits the cell's
  * square without changing its proportions; a dark square until it is made. */
 static void EditorControls_Image (void *user, int image, ui_rect_t rect, ui_rect_t clip)
@@ -553,6 +571,13 @@ qboolean EditorControls_OpenContextMenu (int x, int y)
 /* The pointer is over a control or a menu is open: not over the scene itself. */
 qboolean EditorControls_PointerBusy (void)
 { return controls.context && (UI_GetModal (controls.context) != NULL || UI_GetHover (controls.context) != NULL); }
+qboolean EditorControls_PointerBusyAt (int x, int y)
+{
+	return controls.context && (UI_GetModal (controls.context) != NULL ||
+		UI_PointerOverControl (controls.context, x / controls.scale, y / controls.scale));
+}
+qboolean EditorControls_PointerCaptured (void)
+{ return controls.captured != 0; }
 /* The Play button: a triangle before its word. */
 static void EditorControls_PlayDraw (ui_control_t *control, ui_rect_t rect, ui_rect_t clip, void *user)
 {
@@ -605,10 +630,16 @@ static bool EditorControls_PanelPlace (void *user, float origin[3])
 	VectorCopy (point, origin); return true;
 }
 static void EditorControls_PanelSelected (void *user, editor_node_id_t id) { (void)user; EditorUI_SelectNode (id); }
-static size_t EditorControls_PanelModels (void *user, char paths[][EDITOR_NODE_PANELS_PATH], size_t max)
+static void EditorControls_PanelBrowseModel (void *user, editor_node_id_t id)
 {
-	(void)user; const editor_ui_adapter_t *api = EditorUI_Adapter ();
-	return api->node_models ? api->node_models (api->context, paths, max) : 0;
+	(void)user;
+	EditorDialogs_Models (id);
+}
+static bool EditorControls_PanelModelBounds (void *user, const char *path, float mins[3], float maxs[3])
+{
+	(void)user;
+	const editor_ui_adapter_t *api = EditorUI_Adapter ();
+	return api->model_bounds && api->model_bounds (api->context, path, mins, maxs);
 }
 static size_t EditorControls_PanelBrushRefs (void *user, char names[][EDITOR_NODE_PANELS_PATH], size_t max)
 {
@@ -642,11 +673,12 @@ static qboolean EditorControls_CreatePanels (void)
 	editor_node_panels_host_t host = {
 		.rect = EditorControls_PanelRect, .text = EditorControls_Text, .text_width = EditorControls_PanelTextWidth,
 		.line_height = EditorControls_PanelLineHeight, .status = EditorControls_PanelStatus, .place = EditorControls_PanelPlace,
-		.selected = EditorControls_PanelSelected, .models = EditorControls_PanelModels, .brush_refs = EditorControls_PanelBrushRefs,
+		.selected = EditorControls_PanelSelected, .browse_model = EditorControls_PanelBrowseModel, .brush_refs = EditorControls_PanelBrushRefs,
 		.templates = api->node_templates ? EditorControls_PanelTemplates : NULL,
 		.place_template = api->node_place_template ? EditorControls_PanelPlaceTemplate : NULL,
 		.save_template = api->node_save_template ? EditorControls_PanelSaveTemplate : NULL,
-		.other_tab = "Map Properties", .tab = EditorControls_PanelTab};
+		.other_tab = "Map Properties", .tab = EditorControls_PanelTab,
+		.model_bounds = api->model_bounds ? EditorControls_PanelModelBounds : NULL};
 	controls.panels = EditorNodePanels_Create (controls.hierarchy, controls.node_inspector, &host);
 	/* With no node chosen the dock starts on the map's properties. */
 	controls.last_node = EditorNodeInspector_Selected ();
@@ -847,12 +879,17 @@ void EditorControls_SetChrome (const editor_chrome_t *sizes)
 	chrome.tool_width = q_max (0.0f, chrome.tool_width); chrome.inspector_width = q_max (0.0f, chrome.inspector_width);
 	chrome.toolbar_height = q_max (0.0f, chrome.toolbar_height);
 }
-void EditorControls_CancelInput (void)
+void EditorControls_CancelPointer (void)
 {
 	if (!controls.context) return;
 	for (int button = 1; button <= 3; ++button)
 		if (controls.captured & (1u << button)) UI_MouseButton (controls.context, button, false, -1, -1);
-	controls.captured = false; controls.inspector_press_valid = false; UI_Focus (controls.context, NULL);
+	controls.captured = false; controls.inspector_press_valid = false;
+}
+void EditorControls_CancelInput (void)
+{
+	EditorControls_CancelPointer ();
+	UI_Focus (controls.context, NULL);
 }
 qboolean EditorControls_ToggleInspector (void)
 {
@@ -1049,8 +1086,14 @@ void EditorControls_Update (int x, int y)
 		if (enabled != UI_IsEnabled (controls.tool_buttons[i])) UI_SetEnabled (controls.tool_buttons[i], enabled);
 		UI_SetChecked (controls.tool_buttons[i], EditorActions_Checked (controls.tool_actions[i]));
 	}
-	/* The status bar: the current message, and the view and selection line. */
-	char info[256]; EditorUI_GetInfo (info, sizeof (info));
+	/* Keep input hints beside the status message while a controller menu is open. */
+	char info[256];
+	if (EditorUI_GamepadUsed () && EditorControls_WantsText ())
+		q_strlcpy (info, "Deck keyboard Steam+X   A Confirm   B Cancel", sizeof (info));
+	else if (EditorUI_GamepadUsed () && EditorControls_BlocksEditor ())
+		q_strlcpy (info, "D-pad Navigate   A Select   B Back   LB/RB Focus", sizeof (info));
+	else
+		EditorUI_GetInfo (info, sizeof (info));
 	const char *message = EditorUI_GetStatus ();
 	if (strcmp (UI_GetText (controls.status_message), message)) UI_SetText (controls.status_message, message);
 	if (strcmp (UI_GetText (controls.status_info), info)) UI_SetText (controls.status_info, info);
@@ -1088,23 +1131,27 @@ qboolean EditorControls_MouseButton (int button, qboolean down, int x, int y)
 	if (button == 1) controls.inspector_press_valid = false;
 	controls.captured &= ~mask; return true;
 }
+static qboolean EditorControls_PointerInPanel (const ui_control_t *panel, float x, float y)
+{
+	if (!UI_IsVisible (panel)) return false;
+	const ui_rect_t rect = UI_GetRect (panel);
+	return x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height;
+}
 qboolean EditorControls_Scroll (int x, int y, float delta)
 {
 	if (!controls.context) return false;
 	const float ux = x / controls.scale, uy = y / controls.scale;
 	if (UI_Scroll (controls.context, ux, uy, 0, delta)) return true;
-	if (controls.inspector_visible)
-	{
-		ui_rect_t r = UI_GetRect (controls.inspector);
-		if (ux >= r.x && uy >= r.y && ux < r.x + r.width && uy < r.y + r.height) return true;
-	}
-	for (int i = 0; controls.panels && i < 2; ++i)
-	{
-		ui_control_t *panel = i ? controls.node_inspector : controls.hierarchy;
-		ui_rect_t r = UI_GetRect (panel);
-		if (UI_IsVisible (panel) && ux >= r.x && uy >= r.y && ux < r.x + r.width && uy < r.y + r.height) return true;
-	}
-	return false;
+	return EditorControls_PointerInPanel (controls.inspector, ux, uy) ||
+		EditorControls_PointerInPanel (controls.node_inspector, ux, uy) || EditorControls_PointerInPanel (controls.hierarchy, ux, uy);
+}
+qboolean EditorControls_ScrollInspector (int x, int y, float delta)
+{
+	if (!controls.context || UI_GetModal (controls.context)) return false;
+	const float ux = x / controls.scale, uy = y / controls.scale;
+	if (!EditorControls_PointerInPanel (controls.inspector, ux, uy) && !EditorControls_PointerInPanel (controls.node_inspector, ux, uy))
+		return false;
+	return EditorControls_Scroll (x, y, delta);
 }
 qboolean EditorControls_Key (int key, qboolean down, qboolean ctrl, qboolean shift)
 {
@@ -1129,6 +1176,49 @@ qboolean EditorControls_Key (int key, qboolean down, qboolean ctrl, qboolean shi
 	default: return text || modal;
 	}
 	return UI_Key (controls.context, mapped, down, shift);
+}
+qboolean EditorControls_GamepadKey (int key, qboolean down)
+{
+	if (!controls.context || key < K_LTHUMB || key > K_TOUCHPAD)
+		return false;
+
+	if (key == K_YBUTTON)
+	{
+		if (down)
+		{
+			ui_control_t *modal = UI_GetModal (controls.context);
+			if (UI_IsMenuOpen (modal))
+				UI_CloseMenu (modal);
+			else if (!modal && controls.menu_count && UI_OpenMenu (controls.menus[0]))
+				UI_Key (controls.context, UI_KEY_DOWN, true, false);
+		}
+		return true;
+	}
+
+	if (!EditorControls_BlocksEditor ())
+		return false;
+	if (!down)
+		return true;
+
+	ui_key_t mapped;
+	switch (key)
+	{
+	case K_DPAD_UP: mapped = UI_KEY_UP; break;
+	case K_DPAD_DOWN: mapped = UI_KEY_DOWN; break;
+	case K_DPAD_LEFT: mapped = UI_KEY_LEFT; break;
+	case K_DPAD_RIGHT: mapped = UI_KEY_RIGHT; break;
+	case K_ABUTTON: mapped = UI_KEY_ENTER; break;
+	case K_LSHOULDER:
+	case K_RSHOULDER: mapped = UI_KEY_TAB; break;
+	case K_BBUTTON:
+		EditorControls_Cancel ();
+		EditorControls_EscapeReleased ();
+		return true;
+	default:
+		return true;
+	}
+	UI_Key (controls.context, mapped, true, key == K_LSHOULDER);
+	return true;
 }
 qboolean EditorControls_Cancel (void)
 {

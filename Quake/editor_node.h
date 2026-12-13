@@ -29,8 +29,8 @@ typedef enum
  *
  *  Transform (optional): origin and angles are in the WORLD, not relative to
  *    the parent: hierarchy is a relation between nodes (editor_node_t.parent),
- *    not a transform chain. scale is stored and round-trips but the server
- *    does not use it yet. Default: origin 0, angles 0, scale 1.
+ *    not a transform chain. Scale uniformly sizes the alias model about
+ *    the node's origin. Default: origin 0, angles 0, scale 1.
  *  Interactable: `type` ("grab", "use", "toggle", ...) is the interaction, JSON
  *    key "kind". Default: "grab", no prompt, strength 1.
  *  PhysicsJoint: `type` is revolute, prismatic or fixed (JSON key "joint").
@@ -66,13 +66,17 @@ typedef enum
  * The body's box is, in order: the Model's bounds, the bounds of the model
  * the Model's path names, the Geometry's brush model, a 32-unit cube. */
 
-/* Transform (optional). */
+/* Transform (optional). Scale is one multiplier across all axes, with 1 as
+ * the default for existing documents. The rendered model uses 4.4 precision. */
+#define EDITOR_NODE_SCALE_MIN (1.0f / 16.0f)
+#define EDITOR_NODE_SCALE_MAX (255.0f / 16.0f)
 typedef struct
 {
 	float origin[3];
 	float angles[3];
 	float scale;
 } editor_comp_transform_t;
+float EditorNode_ModelScale (float scale);
 
 /* Interactable. */
 typedef struct

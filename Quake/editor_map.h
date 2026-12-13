@@ -96,6 +96,8 @@ bool EditorMap_SetModel (editor_map_t *map, size_t index, const editor_map_model
 /* Renderer convention: Rz(yaw) Ry(-pitch) Rx(roll), then uniform scale and
  * origin. Bounds are asset-local; no asset loading occurs in this helper. */
 bool EditorMap_ModelCorners (const editor_map_model_t *model, const double mins[3], const double maxs[3], double corners[8][3]);
+/* The model's local X, Y and Z axes in world space, using its pitch, yaw and roll. */
+void EditorMap_ModelAxes (const double angles[3], double axes[3][3]);
 bool EditorMap_AddBox (editor_map_t *map, size_t entity, const double mins[3], const double maxs[3], const char *texture, size_t *out_index);
 bool EditorMap_RemoveBrush (editor_map_entity_t *entity, size_t index);
 bool EditorMap_BrushBounds (const editor_map_brush_t *brush, double mins[3], double maxs[3]);

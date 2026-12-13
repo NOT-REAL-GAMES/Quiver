@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "in_sdl.h"
+#include "editor.h"
 #include "editor_ui.h"
 #include "editor_scripts.h"
 #include "model_editor.h"
@@ -152,8 +153,15 @@ void IN_SendKeyEvents (void)
 			break;
 		case SDL_EVENT_WINDOW_FOCUS_LOST:
 			S_BlockSound ();
-			if (EditorUI_IsActive ()) { EditorUI_CancelDrag (); Key_ClearStates (); }
+			IN_WindowFocusLost ();
 			VID_FocusLost ();
+			break;
+		case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+			EditorUI_MouseLeft ();
+			IN_RestoreEditorCursor ();
+			break;
+		case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+			if (VID_GetWindow () && event.window.windowID == SDL_GetWindowID (VID_GetWindow ())) Editor_WindowClose ();
 			break;
 		// data1/data2 are in pixels, matching vid.width/height, and this also
 		// fires when only the display scale changes
@@ -164,6 +172,8 @@ void IN_SendKeyEvents (void)
 			Cvar_FindVar ("scr_conscale")->callback (NULL);
 			break;
 		case SDL_EVENT_TEXT_INPUT:
+			if (IN_DeckEditorTextInput (event.text.text))
+				break;
 			IN_SetGamepadInputActive (false);
 			if (in_debugkeys.value)
 				IN_DebugTextEvent (&event);
@@ -217,7 +227,6 @@ void IN_SendKeyEvents (void)
 
 		case SDL_EVENT_MOUSE_BUTTON_DOWN:
 		case SDL_EVENT_MOUSE_BUTTON_UP:
-			IN_SetGamepadInputActive (false);
 			if (event.button.button < 1 || event.button.button > countof (buttonremap))
 			{
 				Con_Printf ("Ignored event for mouse button %d\n", event.button.button);
@@ -235,25 +244,16 @@ void IN_SendKeyEvents (void)
 				IN_ScaleMouseCoords (event.button.x, event.button.y, &x, &y);
 				Faceposer_MouseAt (x, y);
 			}
-			Key_Event (buttonremap[event.button.button - 1], event.button.down);
+			IN_MouseButtonEvent (buttonremap[event.button.button - 1], event.button.down, event.button.x, event.button.y);
 			break;
 
 		case SDL_EVENT_MOUSE_WHEEL:
-			IN_SetGamepadInputActive (false);
-			if (event.wheel.y > 0)
-			{
-				Key_Event (K_MWHEELUP, true);
-				Key_Event (K_MWHEELUP, false);
-			}
-			else if (event.wheel.y < 0)
-			{
-				Key_Event (K_MWHEELDOWN, true);
-				Key_Event (K_MWHEELDOWN, false);
-			}
+			IN_MouseWheelEvent (event.wheel.y);
 			break;
 
 		case SDL_EVENT_MOUSE_MOTION:
-			IN_SetGamepadInputActive (false);
+			if (!IN_MarkMouseMotion (event.motion.x, event.motion.y))
+				break;
 			IN_MouseMotion (event.motion.xrel, event.motion.yrel);
 			if (Faceposer_IsActive () && key_dest == key_game)
 			{
@@ -307,15 +307,14 @@ void IN_SendKeyEvents (void)
 			break;
 
 		case SDL_EVENT_QUIT:
-			if (!EditorScripts_CanLeave ()) break;
-			CL_Disconnect ();
-			Sys_Quit ();
+			Editor_WindowClose ();
 			break;
 
 		default:
 			break;
 		}
 	}
+	IN_DeckEditorUpdateAliases ();
 }
 
 #ifdef __APPLE__

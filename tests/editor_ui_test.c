@@ -11,6 +11,9 @@
 int glwidth = 640, glheight = 480;
 double realtime;
 static int mouse_x, mouse_y, count, selected = -1, actions, spawns;
+static float mouse_precise_x, mouse_precise_y;
+static qboolean test_mouse_focused = true;
+static int test_pointer_moves;
 static int polygons, selection_tints;
 static qboolean tetrahedron;
 static qboolean crossing_faces;
@@ -64,6 +67,17 @@ void VectorScale (const vec3_t in, vec_t scale, vec3_t out)
 void CrossProduct (const vec3_t a, const vec3_t b, vec3_t out)
 { out[0] = a[1] * b[2] - a[2] * b[1]; out[1] = a[2] * b[0] - a[0] * b[2]; out[2] = a[0] * b[1] - a[1] * b[0]; }
 void IN_GetMousePos (int *x, int *y) { *x = mouse_x; *y = mouse_y; }
+qboolean IN_EditorMouseFocused (void) { return test_mouse_focused; }
+void IN_MoveEditorPointer (float dx, float dy)
+{
+	assert (test_mouse_focused);
+	++test_pointer_moves;
+	mouse_precise_x = CLAMP (0.0f, mouse_precise_x + dx, (float)(glwidth - 1));
+	mouse_precise_y = CLAMP (0.0f, mouse_precise_y + dy, (float)(glheight - 1));
+	mouse_x = (int)lroundf (mouse_precise_x);
+	mouse_y = (int)lroundf (mouse_precise_y);
+	EditorUI_MouseMoved (true);
+}
 void GL_SetCanvas (cb_context_t *cbx, canvastype canvas) { (void)cbx; (void)canvas; }
 static int model_view_rect[4];
 qboolean EditorModelPreview_Perspective (editor_model_view_t *view, int width, int height,
@@ -528,7 +542,17 @@ static qboolean KnifeCut (void *ctx, int sector, int face, const vec3_t start, c
 	if (knife_fail) { session_status = "Knife validation error"; return false; }
 	return true;
 }
-static void Mouse (int x, int y) { mouse_x = x; mouse_y = y; EditorUI_Update (); }
+static void Mouse (int x, int y)
+{
+	const qboolean moved = x != mouse_x || y != mouse_y || !test_mouse_focused;
+	test_mouse_focused = true;
+	mouse_precise_x = x;
+	mouse_precise_y = y;
+	mouse_x = x;
+	mouse_y = y;
+	if (moved) EditorUI_MouseMoved (false);
+	EditorUI_Update ();
+}
 static void Click (int key, qboolean down) { assert (EditorUI_KeyEvent (key, down)); }
 static void FaceClick (int x, int y)
 {
@@ -652,21 +676,56 @@ static void TestFaceCycling (void)
 	coincident_faces = false; sector_document = false; selected = -1;
 	realtime = saved_time;
 }
-static void TestFaceAlignmentMulti (void)
+static void TestFaceAlignmentMulti (qboolean controller)
 {
 	const double alignment[EDITOR_UI_ALIGNMENT_VALUES] = {2, -4, 3, 0.5, 30, 4};
+	const int initial_moves = face_moves;
 	sector_document = true; coincident_faces = false; crossing_faces = false;
 	clipping_face = false; outline_fixture = 2; snap_scene = false; coincident_preview_scene = false; count = 2;
 	EditorUI_SetView (EDITOR_VIEW_PERSPECTIVE);
 	ResetFaceCycling ();
-	FaceClick (320, 260);
-	Click (K_CTRL, true); FaceClick (320, 220); Click (K_CTRL, false);
+	if (controller)
+	{
+		assert (EditorUI_GamepadKey (K_RTHUMB, true));
+		EditorUI_GamepadKey (K_RTHUMB, false);
+		Mouse (320, 260);
+		assert (EditorUI_GamepadKey (K_RTRIGGER, true));
+		EditorUI_GamepadKey (K_RTRIGGER, false);
+		Mouse (320, 220);
+		assert (EditorUI_GamepadKey (K_LTHUMB, true));
+		assert (EditorUI_GamepadKey (K_RTRIGGER, true));
+		EditorUI_GamepadKey (K_LTHUMB, false);
+		Mouse (320, 196);
+		EditorUI_GamepadKey (K_RTRIGGER, false);
+	}
+	else
+	{
+		FaceClick (320, 260);
+		Click (K_CTRL, true); FaceClick (320, 220); Click (K_CTRL, false);
+	}
+	assert (face_moves == initial_moves);
 	assert (EditorUI_CanAlignFace ());
 	aligned_faces = aligned_count = 0;
 	assert (EditorUI_SetFaceAlignment (alignment) && aligned_faces == 1 && aligned_count == 2);
 	/* The emission multiplier goes to every chosen face with the rest. */
 	assert (!memcmp (aligned_values, alignment, sizeof (aligned_values)));
 	assert (aligned_faces_ids[0] >= 0 && aligned_faces_ids[1] >= 0 && aligned_faces_ids[0] != aligned_faces_ids[1]);
+	if (controller)
+	{
+		/* Repeated presses toggle the face under the pointer. */
+		const int first_face = aligned_faces_ids[0];
+		Mouse (320, 220);
+		assert (EditorUI_GamepadKey (K_LTHUMB, true));
+		for (int i = 0; i < 3; ++i)
+		{
+			assert (EditorUI_GamepadKey (K_RTRIGGER, true));
+			EditorUI_GamepadKey (K_RTRIGGER, false);
+			assert (EditorUI_SetFaceAlignment (alignment) && aligned_count == 1 + i % 2);
+			assert (aligned_faces_ids[0] == first_face);
+		}
+		EditorUI_GamepadKey (K_LTHUMB, false);
+		assert (face_moves == initial_moves);
+	}
 	EditorUI_SetActive (false); EditorUI_SetActive (true);
 	outline_fixture = 0; sector_document = false; selected = -1; aligned_count = 0;
 }
@@ -1163,7 +1222,8 @@ int main (void)
 	assert (vertex_moves == 1 && moved_vertex[1] != -25);
 	Click ('v', true); Click ('v', false); sector_document = false;
 	TestFaceCycling ();
-	TestFaceAlignmentMulti ();
+	TestFaceAlignmentMulti (false);
+	TestFaceAlignmentMulti (true);
 	TestVertexSnapping ();
 	TestKnife ();
 	TestPerspectiveHandedness ();

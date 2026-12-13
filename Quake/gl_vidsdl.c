@@ -3344,16 +3344,29 @@ fail:
 GL_CreateRenderResources
 ===============
 */
-/* The size the picture is wanted at before it is put on the screen: the screen's, or what r_width and r_height ask for. */
+static bool VID_HalfResolutionRequested (void)
+{
+	return r_width.value == VID_RENDER_HALF && r_height.value == VID_RENDER_HALF;
+}
+
+/* Resolve the render resolution against the drawable or a pending video mode. */
+static void VID_InternalSizeForOutput (int output_width, int output_height, int *width, int *height)
+{
+	*width = output_width;
+	*height = output_height;
+	const bool half = VID_HalfResolutionRequested ();
+	if (half || (r_width.value > 0 && r_height.value > 0))
+	{
+		const float requested_width = half ? (float)(output_width / 2) : r_width.value;
+		const float requested_height = half ? (float)(output_height / 2) : r_height.value;
+		*width = (int)CLAMP (q_min (320, output_width), requested_width, output_width);
+		*height = (int)CLAMP (q_min (200, output_height), requested_height, output_height);
+	}
+}
+
 static void VID_GetInternalSize (int *width, int *height)
 {
-	*width = vid.width;
-	*height = vid.height;
-	if (r_width.value > 0 && r_height.value > 0)
-	{
-		*width = (int)CLAMP (q_min (320, vid.width), r_width.value, vid.width);
-		*height = (int)CLAMP (q_min (200, vid.height), r_height.value, vid.height);
-	}
+	VID_InternalSizeForOutput (vid.width, vid.height, width, height);
 }
 
 static kru_tent_mode_t VID_RequestedTent (void)
@@ -5460,12 +5473,8 @@ static vid_menu_mode VID_Menu_OutputMode (void)
 static vid_menu_mode VID_Menu_RenderMode (void)
 {
 	const vid_menu_mode output = VID_Menu_OutputMode ();
-	if (r_width.value <= 0 || r_height.value <= 0)
-		return (vid_menu_mode){-1, -1};
-
 	vid_menu_mode mode;
-	mode.width = (int)CLAMP (q_min (320, output.width), r_width.value, output.width);
-	mode.height = (int)CLAMP (q_min (200, output.height), r_height.value, output.height);
+	VID_InternalSizeForOutput (output.width, output.height, &mode.width, &mode.height);
 	if (mode.width == output.width && mode.height == output.height)
 		return (vid_menu_mode){-1, -1};
 	return mode;
@@ -5483,7 +5492,7 @@ static vid_menu_mode VID_Menu_KRUResolution (vid_menu_mode output, bool with_ten
 
 void VID_SelectKRUTent (qboolean enabled)
 {
-	if (enabled && vulkan_globals.kru_supported)
+	if (enabled && vulkan_globals.kru_supported && !VID_HalfResolutionRequested ())
 	{
 		const vid_menu_mode base = VID_Menu_KRUResolution (VID_Menu_OutputMode (), true);
 		Cvar_SetValueQuick (&r_width, (float)base.width);
@@ -5502,7 +5511,7 @@ static void VID_Menu_ChooseNextUpscaler (int dir)
 	{
 		const vid_menu_mode output = VID_Menu_OutputMode ();
 		vid_menu_mode render = VID_Menu_RenderMode ();
-		if (render.width < 0 || r_tent.value > 1)
+		if (!VID_HalfResolutionRequested () && (render.width < 0 || r_tent.value > 1))
 		{
 			render = VID_Menu_KRUResolution (output, r_tent.value > 1);
 			if (render.width < output.width || render.height < output.height)
@@ -5511,7 +5520,7 @@ static void VID_Menu_ChooseNextUpscaler (int dir)
 				Cvar_SetValueQuick (&r_height, (float)render.height);
 			}
 		}
-		use_kru = render.width < output.width || render.height < output.height;
+		use_kru = render.width >= 0 && (render.width < output.width || render.height < output.height);
 		if (r_tent.value > 1.0f)
 			Cvar_SetValueQuick (&r_tent, 2.0f);
 	}

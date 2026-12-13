@@ -3,6 +3,8 @@
 #ifndef QUIVER_EDITOR_CONTROLS_H
 #define QUIVER_EDITOR_CONTROLS_H
 
+#include "ui_control.h"
+
 /* The editor shell: a menu bar across the top with a toolbar under it (the
  * tools and Play), the Hierarchy of nodes down the left, a status bar along
  * the bottom and the Inspector on the right (the node's component cards, and
@@ -23,8 +25,12 @@ qboolean EditorControls_OpenMenu (const char *title);
 qboolean EditorControls_OpenContextMenu (int x, int y);
 /* Whether the pointer is over part of the shell, or a menu or dialog is open. */
 qboolean EditorControls_PointerBusy (void);
+qboolean EditorControls_PointerBusyAt (int x, int y);
+qboolean EditorControls_PointerCaptured (void);
 void EditorControls_SetActive (qboolean active);
 void EditorControls_CancelInput (void);
+/* Release pointer capture while keeping the selected control or text field. */
+void EditorControls_CancelPointer (void);
 void EditorControls_Update (int x, int y);
 qboolean EditorControls_ToggleInspector (void);
 qboolean EditorControls_InspectorOpen (void);
@@ -32,12 +38,17 @@ qboolean EditorControls_InspectorOpen (void);
 qboolean EditorControls_NodePanelsShown (void);
 qboolean EditorControls_MouseButton (int button, qboolean down, int x, int y);
 qboolean EditorControls_Scroll (int x, int y, float delta);
+/* Scroll the visible Inspector under the pointer, in drawable pixels. */
+qboolean EditorControls_ScrollInspector (int x, int y, float delta);
 qboolean EditorControls_Key (int key, qboolean down, qboolean ctrl, qboolean shift);
+/* Native controller buttons. Unhandled input belongs to the scene. */
+qboolean EditorControls_GamepadKey (int key, qboolean down);
 qboolean EditorControls_Cancel (void);
 void EditorControls_EscapeReleased (void);
 qboolean EditorControls_BlocksEditor (void);
 qboolean EditorControls_WantsText (void);
 qboolean EditorControls_TextInput (const char *utf8);
 void EditorControls_Draw (cb_context_t *cbx);
+void EditorControls_DrawBrowserModel (ui_control_t *control, ui_rect_t rect, ui_rect_t clip, void *user);
 
 #endif

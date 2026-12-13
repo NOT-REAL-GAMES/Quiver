@@ -35,6 +35,13 @@ void VectorScale (const vec3_t in, vec_t scale, vec3_t out) { for (int i = 0; i 
 void CrossProduct (const vec3_t a, const vec3_t b, vec3_t out)
 { out[0] = a[1] * b[2] - a[2] * b[1]; out[1] = a[2] * b[0] - a[0] * b[2]; out[2] = a[0] * b[1] - a[1] * b[0]; }
 void IN_GetMousePos (int *x, int *y) { *x = mouse_x; *y = mouse_y; }
+qboolean IN_EditorMouseFocused (void) { return true; }
+void IN_MoveEditorPointer (float dx, float dy)
+{
+	mouse_x += (int)lroundf (dx);
+	mouse_y += (int)lroundf (dy);
+	EditorUI_MouseMoved (true);
+}
 void GL_SetCanvas (cb_context_t *cbx, canvastype canvas) { (void)cbx; (void)canvas; }
 void R_BindGraphicsPipeline (cb_context_t *cbx, graphics_pipeline_t pipeline) { (void)cbx; (void)pipeline; }
 qboolean EditorModelPreview_Perspective (editor_model_view_t *view, int width, int height, int left, int top, int right_edge, int bottom,
@@ -326,7 +333,14 @@ static qboolean SelectionReference (void *ctx) { (void)ctx; ++references; return
 static qboolean Has (editor_item_kind_t kind, int index) { return EditorSelection_Contains (&selection, (editor_item_t){kind, index}); }
 #define VOLUME EDITOR_ITEM_VOLUME
 #define POINT EDITOR_ITEM_POINT
-static void Mouse (int x, int y) { mouse_x = x; mouse_y = y; EditorUI_Update (); }
+static void Mouse (int x, int y)
+{
+	const qboolean moved = x != mouse_x || y != mouse_y;
+	mouse_x = x;
+	mouse_y = y;
+	if (moved) EditorUI_MouseMoved (false);
+	EditorUI_Update ();
+}
 static void Click (int key, qboolean down) { assert (EditorUI_KeyEvent (key, down)); }
 static void Key (int key) { Click (key, true); Click (key, false); }
 static void Pixel (float h, float v, int *x, int *y)
@@ -478,6 +492,78 @@ static void TestBuildingASelection (void)
 	CtrlClickAt (160, 32); CtrlClickAt (288, 96);
 	Press (288, 96); assert (selection.count == 3);
 	Release (288, 96); assert (selection.count == 1 && PointSelected (NULL) == 1 && NothingChanged ());
+}
+
+static void TestControllerAdditiveSelection (void)
+{
+	const double saved_time = realtime;
+	Scene (true);
+	realtime = 1.0;
+	ClickAt (32, 32);
+	assert (EditorUI_GamepadKey (K_RTHUMB, true));
+	EditorUI_GamepadKey (K_RTHUMB, false);
+	assert (EditorUI_GamepadPointerMode ());
+
+	int x, y;
+	Pixel (160, 32, &x, &y);
+	Mouse (x, y);
+	assert (EditorUI_GamepadKey (K_LTHUMB, true));
+	assert (EditorUI_GamepadKey (K_RTRIGGER, true));
+	assert (selection.count == 2 && Has (VOLUME, 0) && Selected (NULL) == 1);
+	const editor_ui_gamepad_axes_t drift = {.active = true, .strafe = 0.7f, .forward = 0.5f};
+	EditorUI_SetGamepadAxes (&drift);
+	realtime += 0.1;
+	Mouse (x + 32, y - 16); /* motion during additive selection does not start a drag */
+	int same_x, same_y;
+	Pixel (160, 32, &same_x, &same_y);
+	assert (same_x == x && same_y == y);
+	EditorUI_GamepadKey (K_RTRIGGER, false);
+	assert (NothingChanged ());
+	const editor_ui_gamepad_axes_t neutral = {.active = true};
+	EditorUI_SetGamepadAxes (&neutral);
+
+	Pixel (32, 32, &x, &y);
+	Mouse (x, y);
+	assert (EditorUI_GamepadKey (K_RTRIGGER, true));
+	EditorUI_GamepadKey (K_RTRIGGER, false);
+	assert (selection.count == 1 && !Has (VOLUME, 0) && Selected (NULL) == 1 && NothingChanged ());
+
+	Pixel (288, 16, &x, &y);
+	Mouse (x, y);
+	Click (K_CTRL, true);
+	assert (EditorUI_GamepadKey (K_RTRIGGER, true));
+	assert (selection.count == 2 && Has (VOLUME, 1) && PointSelected (NULL) == 0);
+	EditorUI_GamepadKey (K_LTHUMB, false);
+	EditorUI_GamepadKey (K_RTRIGGER, false);
+	ClickAt (32, 32); /* real Ctrl is still held after the controller chord */
+	assert (selection.count == 3 && Has (VOLUME, 0));
+	ClickAt (32, 32);
+	assert (selection.count == 2 && !Has (VOLUME, 0) && Has (VOLUME, 1) && Has (POINT, 0) && NothingChanged ());
+	Click (K_CTRL, false);
+
+	Pixel (180, 12, &x, &y); /* clear of the move gizmo */
+	Mouse (x, y);
+	assert (EditorUI_GamepadKey (K_RTRIGGER, true));
+	Mouse (x + 32, y - 48);
+	EditorUI_GamepadKey (K_RTRIGGER, false);
+	assert (group_moves == 1 && !single_moves && !single_point_moves);
+	assert (boxes[0].mins[0] == 0 && boxes[1].mins[0] == 160 && boxes[1].mins[1] == 48 &&
+		points[0][0] == 320 && points[0][1] == 64 && selection.count == 2);
+
+	Pixel (32, 32, &x, &y);
+	Mouse (x, y);
+	assert (EditorUI_GamepadKey (K_RTRIGGER, true));
+	assert (EditorUI_GamepadKey (K_LTHUMB, true));
+	EditorUI_GamepadKey (K_RTRIGGER, false);
+	assert (selection.count == 1 && Has (VOLUME, 0));
+	Pixel (180, 72, &x, &y);
+	Mouse (x, y);
+	assert (EditorUI_GamepadKey (K_RTRIGGER, true));
+	EditorUI_GamepadKey (K_RTRIGGER, false);
+	EditorUI_GamepadKey (K_LTHUMB, false);
+	assert (selection.count == 2 && Has (VOLUME, 0) && Has (VOLUME, 1));
+	EditorUI_SetActive (false);
+	realtime = saved_time;
 }
 
 static void TestGroupDrag (void)
@@ -1142,6 +1228,21 @@ static void TestMaterialBrowser (void)
 	assert (!EditorActions_Enabled (EditorActions_Find ("material.browse")));
 }
 
+static void SceneWithFacePair (int at[2][2])
+{
+	Scene (true); SetBox (0, 256, -160, 0); SetBox (1, 256, 96, 0); box_count = 2; point_count = 0;
+	const vec3_t origin = {0, 0, 0};
+	EditorUI_Focus (origin); EditorUI_SetView (EDITOR_VIEW_PERSPECTIVE); Mouse (640, 40);
+	for (int i = 0; i < 2; ++i)
+	{
+		Select (NULL, i); Draw (); at[i][0] = -1;
+		for (int p = 0; p < polygon_count && at[i][0] < 0; ++p)
+			if (SelectedFace (p)) { at[i][0] = (int)polygons[p].x; at[i][1] = (int)polygons[p].y; }
+		assert (at[i][0] >= 0);
+	}
+	Select (NULL, -1); Key ('f');
+}
+
 /* The current material goes on the selected volumes, or on the face chosen
  * with the face tool; a face's material can be picked up from it. */
 static void TestApplyMaterial (void)
@@ -1189,16 +1290,9 @@ static void TestApplyMaterial (void)
 	ClickAt (40, 40); assert (selection.count == 1 && !EditorActions_Enabled (EditorActions_Find ("face.material"))); /* the drag above moved the room */
 
 	/* The face tool, in the 3D view: the material goes on the chosen face alone. */
-	Scene (true); SetBox (0, 256, -160, 0); SetBox (1, 256, 96, 0); box_count = 2; point_count = 0;
-	const vec3_t origin = {0, 0, 0}; EditorUI_Focus (origin); EditorUI_SetView (EDITOR_VIEW_PERSPECTIVE); Mouse (640, 40);
 	int at[2][2];
-	for (int i = 0; i < 2; ++i)
-	{
-		Select (NULL, i); Draw (); at[i][0] = -1;
-		for (int p = 0; p < polygon_count && at[i][0] < 0; ++p) if (SelectedFace (p)) { at[i][0] = (int)polygons[p].x; at[i][1] = (int)polygons[p].y; }
-		assert (at[i][0] >= 0);
-	}
-	Select (NULL, -1); Key ('f'); assert (!EditorActions_Enabled (apply) && !EditorActions_Enabled (pick));
+	SceneWithFacePair (at);
+	assert (!EditorActions_Enabled (apply) && !EditorActions_Enabled (pick));
 	Mouse (at[1][0], at[1][1]); Key (K_MOUSE1); assert (Selected (NULL) == 1 && EditorActions_Enabled (apply) && EditorActions_Enabled (pick));
 	EditorUI_GetInfo (info, sizeof (info)); assert (strstr (info, "  MAT metal_floor"));
 	snprintf (material_current, sizeof (material_current), "brick_red");
@@ -1228,6 +1322,42 @@ static void TestApplyMaterial (void)
 	Mouse (at[1][0], at[1][1]); Key (K_MOUSE1);
 	assert (Selected (NULL) == 1 && !EditorActions_Enabled (EditorActions_Find ("face.material")) && EditorActions_Enabled (EditorActions_Find ("face.pick_material")));
 	Key ('f');
+}
+
+static void TestTrackpadMaterial (void)
+{
+	int at[2][2];
+	SceneWithFacePair (at);
+	Mouse (at[0][0], at[0][1]); Key (K_MOUSE1);
+	assert (Selected (NULL) == 0);
+	assert (EditorUI_GamepadKey (K_RTHUMB, true));
+	EditorUI_GamepadKey (K_RTHUMB, false);
+
+	/* Pick and apply on a hovered face without replacing the selected face. */
+	Mouse (at[1][0], at[1][1]);
+	assert (EditorUI_TrackpadMaterial (false));
+	assert (!strcmp (material_current, "metal_floor") && Selected (NULL) == 0 && !face_applies);
+	snprintf (material_current, sizeof (material_current), "brick_red");
+	assert (EditorUI_TrackpadMaterial (true));
+	assert (face_applies == 1 && !selection_applies && applied_sector == 1 && applied_face >= 0 &&
+		!strcmp (applied_material, "brick_red") && Selected (NULL) == 0);
+	Key ('t');
+	assert (face_applies == 2 && applied_sector == 0); /* the original face is still selected */
+
+	/* Fly uses the centre reticle even when the system pointer is elsewhere. */
+	const vec3_t origin = {0, 128, 0};
+	EditorUI_Focus (origin);
+	Key ('f');
+	Mouse (16, 16);
+	assert (EditorUI_GamepadKey (K_RTHUMB, true));
+	EditorUI_GamepadKey (K_RTHUMB, false);
+	assert (EditorUI_GamepadFlyReticle ());
+	assert (EditorUI_TrackpadMaterial (false));
+	assert (!strcmp (material_current, "metal_floor") && face_applies == 2);
+	Key ('f');
+	assert (!EditorUI_TrackpadMaterial (true));
+	assert (face_applies == 2 && !selection_applies);
+	EditorUI_SetActive (false);
 }
 
 /* Merge Rooms needs two or more volumes and nothing else. */
@@ -1648,6 +1778,18 @@ static void TestProperties (void)
 			TextAt ("Player start", &x, &start_y) && TextAt ("Facing", &x, &facing_y));
 		assert (map_y < name_y && name_y < sun_y && sun_y < other_y && other_y < start_y && start_y < facing_y);
 	}
+	/* In a short window the Inspector can scroll to a field below the scene. */
+	{
+		const int old_height = glheight;
+		int facing_y;
+		glheight = 300; Frame ();
+		assert (TextAt ("Facing", &x, &facing_y) && facing_y >= glheight);
+		assert (!EditorControls_ScrollInspector (640, 150, 1000));
+		assert (EditorControls_ScrollInspector (1100, 150, 1000)); Frame ();
+		assert (TextAt ("Facing", &x, &facing_y) && facing_y < glheight - 22);
+		assert (EditorControls_ScrollInspector (1100, 150, -1000));
+		glheight = old_height; Frame ();
+	}
 	/* The map's properties are typed like any other. */
 	EnterField ("Sunlight", "350"); Key (K_ENTER);
 	assert (property_sets == 1 && !strcmp (property_set_key, "_sunlight") && !strcmp (property_set_value, "350") && Field ("Sunlight", "350"));
@@ -1821,6 +1963,132 @@ static void TestNodeFields (void)
 	assert (!TextCount ("Set field") && !TextCount ("door"));
 }
 
+enum { MODEL_BROWSER_FIXTURE_COUNT = 320 };
+static char browser_preview_path[MAX_QPATH];
+static size_t BrowserModels (void *ctx, editor_model_asset_t **assets)
+{
+	(void)ctx;
+	*assets = calloc (MODEL_BROWSER_FIXTURE_COUNT, sizeof (**assets));
+	assert (*assets);
+	for (int i = 0; i < MODEL_BROWSER_FIXTURE_COUNT; ++i)
+	{
+		editor_model_asset_t *asset = &(*assets)[i];
+		q_snprintf (asset->path, sizeof (asset->path), "progs/prop_%03d.mdl", i);
+		q_strlcpy (asset->game, i % 2 ? "hld" : "id1", sizeof (asset->game));
+		q_strlcpy (asset->source, i % 2 ? "loose files" : "pak0.pak", sizeof (asset->source));
+	}
+	return MODEL_BROWSER_FIXTURE_COUNT;
+}
+static qboolean BrowserPreview (cb_context_t *cbx, int left, int top, int right, int bottom)
+{
+	assert (cbx && left >= 0 && top >= 0 && right <= glwidth && bottom <= glheight && right > left && bottom > top);
+	const char *path = EditorDialogs_ModelPreviewPath ();
+	assert (path && *path);
+	q_strlcpy (browser_preview_path, path, sizeof (browser_preview_path));
+	return true;
+}
+static void BrowserPad (int key)
+{
+	assert (EditorUI_GamepadKey (key, true));
+	EditorUI_GamepadKey (key, false);
+}
+static void OpenModelBrowser (void)
+{
+	Frame ();
+	ClickControl (EditorNodePanels_Button ("pick_model"));
+	Frame ();
+	assert (Drew ("Model Browser") && EditorControls_BlocksEditor () && !EditorControls_WantsText ());
+}
+static const char *BrowserNodeModel (editor_node_id_t id)
+{
+	const editor_comp_model_t *model = EditorNode_GetComponent (EditorNode_Get (EditorNodeUI_Document (), id), EDITOR_COMP_MODEL);
+	assert (model);
+	return model->path;
+}
+static qboolean ModelRowAt (const char *path, int *x, int *y)
+{
+	/* Ignore the Inspector's copy of the current path behind the modal. */
+	int i = 0;
+	while (i < text_count && strcmp (texts[i], "Model Browser")) ++i;
+	for (++i; i < text_count; ++i)
+		if (!strcmp (texts[i], path))
+		{
+			*x = (int)text_at[i][0] + 3;
+			*y = (int)text_at[i][1] + 3;
+			return true;
+		}
+	return false;
+}
+static void TestModelBrowser (void)
+{
+	Scene (true);
+	editor_ui_adapter_t api = *EditorUI_Adapter ();
+	api.model_assets = BrowserModels;
+	api.model_preview_draw = BrowserPreview;
+	EditorUI_SetActive (false); EditorUI_SetAdapter (&api); EditorUI_SetView (EDITOR_VIEW_TOP); EditorUI_SetActive (true);
+	EditorNodeUI_Init (); EditorNodeUI_Clear ();
+	const float at[3] = {16, 0, 0};
+	const editor_node_id_t id = EditorNodeUI_PlacePoint ("prop", at, EDITOR_NODE_NONE);
+	EditorNodeInspector_Select (id);
+	assert (EditorNodePanels_AddComponent ("Model"));
+	EditorNodeUI_HistoryClear ();
+	const char *first = "progs/prop_000.mdl", *last = "progs/prop_319.mdl";
+
+	/* Wheel through a long list and commit a row beyond the old dropdown's limit. */
+	int x, y;
+	OpenModelBrowser ();
+	assert (!ModelRowAt (last, &x, &y) && ModelRowAt (first, &x, &y));
+	Mouse (x, y);
+	for (int i = 0; i < MODEL_BROWSER_FIXTURE_COUNT; ++i) Key (K_MWHEELDOWN);
+	Frame ();
+	assert (ModelRowAt (last, &x, &y));
+	Mouse (x, y); Key (K_MOUSE1); Frame ();
+	assert (EditorControls_BlocksEditor () && !*BrowserNodeModel (id) && !strcmp (browser_preview_path, last));
+	Choose ("Use Model");
+	assert (!strcmp (BrowserNodeModel (id), last));
+	editor_node_id_t undone = EDITOR_NODE_NONE;
+	assert (EditorNodeUI_HistoryPop (false, &undone) == EDITOR_HISTORY_NODE && undone == id && !*BrowserNodeModel (id));
+	assert (EditorNodeUI_HistoryPop (false, NULL) == EDITOR_HISTORY_NONE);
+
+	/* The results have focus when the dialog opens, so a keyboard can jump to the end. */
+	OpenModelBrowser ();
+	Key (K_PGDN); Key (K_PGDN); Frame ();
+	assert (!ModelRowAt (first, &x, &y));
+	Key (K_END); Frame ();
+	assert (ModelRowAt (last, &x, &y));
+	Key (K_ENTER);
+	assert (!EditorControls_BlocksEditor () && !strcmp (BrowserNodeModel (id), last));
+	assert (EditorNodeUI_HistoryPop (false, NULL) == EDITOR_HISTORY_NODE && !*BrowserNodeModel (id));
+
+	/* D-pad moves through the list before A confirms, and B discards a provisional choice. */
+	OpenModelBrowser ();
+	for (int i = 0; i < MODEL_BROWSER_FIXTURE_COUNT; ++i) BrowserPad (K_DPAD_DOWN);
+	Frame ();
+	assert (ModelRowAt (last, &x, &y));
+	BrowserPad (K_ABUTTON);
+	assert (!EditorControls_BlocksEditor () && !strcmp (BrowserNodeModel (id), last));
+	OpenModelBrowser ();
+	BrowserPad (K_DPAD_UP); BrowserPad (K_BBUTTON);
+	assert (!EditorControls_BlocksEditor () && !strcmp (BrowserNodeModel (id), last));
+
+	/* Search is case-insensitive. The source list narrows matching assets further. */
+	OpenModelBrowser ();
+	BrowserPad (K_LSHOULDER); BrowserPad (K_LSHOULDER);
+	assert (EditorControls_WantsText ());
+	Type ("PROP_31"); Frame ();
+	assert (ModelRowAt ("progs/prop_318.mdl", &x, &y) && ModelRowAt (last, &x, &y) && !ModelRowAt (first, &x, &y));
+	assert (TextAt ("id1", &x, &y)); Mouse (x, y); Key (K_MOUSE1); Frame ();
+	assert (!ModelRowAt (last, &x, &y) && ModelRowAt ("progs/prop_318.mdl", &x, &y));
+	Mouse (x, y); Key (K_MOUSE1); Choose ("Use Model");
+	assert (!strcmp (BrowserNodeModel (id), "progs/prop_318.mdl"));
+
+	OpenModelBrowser ();
+	Choose ("Clear Model");
+	assert (!*BrowserNodeModel (id));
+	EditorNodeUI_Clear ();
+	EditorUI_SetActive (false);
+}
+
 static void TestMerge (void)
 {
 	Scene (true);
@@ -1903,6 +2171,7 @@ static void TestWithoutASet (void)
 int main (void)
 {
 	TestBuildingASelection ();
+	TestControllerAdditiveSelection ();
 	TestGroupDrag ();
 	TestCommands ();
 	TestHighlight ();
@@ -1911,8 +2180,10 @@ int main (void)
 	TestAlignment ();
 	TestProperties ();
 	TestNodeFields ();
+	TestModelBrowser ();
 	TestMaterialBrowser ();
 	TestApplyMaterial ();
+	TestTrackpadMaterial ();
 	TestGizmo ();
 	TestHover ();
 	TestContextMenu ();

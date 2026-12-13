@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "quakedef.h"
+#include "editor_controls.h"
+#include "editor_node_ui.h"
 #include "editor_ui.h"
 #include "editor_dialogs.h"
 #include "q_ctype.h"
@@ -8,7 +10,7 @@
 #define EDITOR_NAME_MAX	   80
 #define EDITOR_PALETTE_ROWS 256
 
-typedef enum { PENDING_NONE, PENDING_NEW, PENDING_OPEN_DIALOG, PENDING_OPEN_NAME } pending_t;
+typedef enum { PENDING_NONE, PENDING_NEW, PENDING_OPEN_DIALOG, PENDING_OPEN_NAME, PENDING_QUIT } pending_t;
 typedef enum { FILE_OPEN, FILE_SAVE } file_mode_t;
 typedef enum { CONFIRM_UNSAVED, CONFIRM_REPLACE } confirm_mode_t;
 
@@ -43,6 +45,14 @@ static struct
 	/* How the chosen face's material is laid: the five numbers of a map face, and the multiple of its material's light it gives. */
 	ui_dialog_t	  alignment;
 	ui_control_t *alignment_fields[EDITOR_UI_ALIGNMENT_VALUES], *alignment_message, *alignment_fit;
+	struct
+	{
+		ui_dialog_t dialog;
+		ui_control_t *search, *games, *results, *preview, *path, *source, *message, *use, *clear;
+		editor_node_id_t node;
+		editor_model_asset_t *assets;
+		size_t count, *rows;
+	} models;
 } dialogs;
 /* Labels of the recent-map actions; the action registry keeps the pointers. */
 static char recent_labels[EDITOR_RECENT_SLOTS][EDITOR_NAME_MAX];
@@ -67,7 +77,8 @@ static const char *const alignment_names[EDITOR_UI_ALIGNMENT_VALUES] = {"Shift X
 static qboolean AnyOpen (void)
 {
 	return IsOpen (&dialogs.file) || IsOpen (&dialogs.confirm) || IsOpen (&dialogs.shortcuts) || IsOpen (&dialogs.materials) ||
-		IsOpen (&dialogs.material_wad) || IsOpen (&dialogs.alignment) || (dialogs.palette && UI_IsVisible (dialogs.palette));
+		IsOpen (&dialogs.material_wad) || IsOpen (&dialogs.alignment) || IsOpen (&dialogs.models.dialog) ||
+		(dialogs.palette && UI_IsVisible (dialogs.palette));
 }
 
 static void ShowFileDialog (file_mode_t mode);
@@ -80,6 +91,7 @@ static void RunPending (void)
 	if (pending == PENDING_NEW) { if (api->document_new) api->document_new (api->context); }
 	else if (pending == PENDING_OPEN_DIALOG) ShowFileDialog (FILE_OPEN);
 	else if (pending == PENDING_OPEN_NAME) { if (api->document_open) api->document_open (api->context, dialogs.pending_name); }
+	else if (pending == PENDING_QUIT && api->action) api->action (api->context, EDITOR_UI_QUIT);
 }
 static void CancelPending (void) { dialogs.pending = PENDING_NONE; dialogs.save_for_pending = false; }
 
@@ -90,7 +102,8 @@ static void ShowConfirm (confirm_mode_t mode)
 	dialogs.confirm_mode = mode;
 	if (mode == CONFIRM_UNSAVED)
 	{
-		q_snprintf (text, sizeof (text), "Save changes to %s?", *DocumentName () ? DocumentName () : "this new map");
+		q_snprintf (text, sizeof (text), "Save changes to %s%s?", *DocumentName () ? DocumentName () : "this new map",
+			dialogs.pending == PENDING_QUIT ? " before quitting" : "");
 		UI_SetText (dialogs.confirm.title, "Unsaved changes");
 		UI_SetText (dialogs.confirm_buttons[0], "Save"); UI_SetText (dialogs.confirm_buttons[1], "Discard");
 	}
@@ -134,7 +147,8 @@ static void ShowFileDialog (file_mode_t mode)
 static void SaveAs (const char *name, qboolean overwrite)
 {
 	const editor_ui_adapter_t *api = Api ();
-	if (!api->document_save_as || !api->document_save_as (api->context, name, overwrite))
+	if (!api->document_save_as || !api->document_save_as (api->context, name, overwrite) ||
+		(dialogs.save_for_pending && dialogs.pending == PENDING_QUIT && Dirty ()))
 	{
 		UI_SetText (dialogs.message, "The map could not be saved; see the status bar");
 		return;
@@ -177,6 +191,7 @@ static void FileCancel (ui_control_t *control, void *user)
 {
 	(void)control; (void)user;
 	UI_ClosePopup (dialogs.file.popup);
+	CancelPending ();
 }
 /* Picking a map in the list while saving proposes its name. */
 static void FileSelected (ui_control_t *control, void *user)
@@ -209,7 +224,13 @@ static void ConfirmChoice (ui_control_t *control, void *user)
 		return;
 	}
 	if (api->action) api->action (api->context, EDITOR_UI_SAVE);
-	if (Dirty ()) CancelPending (); else RunPending ();
+	if (!Dirty ()) RunPending ();
+	else if (dialogs.pending == PENDING_QUIT)
+	{
+		ShowConfirm (CONFIRM_UNSAVED);
+		UI_SetText (dialogs.confirm_text, "Could not save all changes. Try again or cancel.");
+	}
+	else CancelPending ();
 }
 
 /* Replace the document, asking first if that would lose changes. */
@@ -242,6 +263,29 @@ void EditorDialogs_SaveAs (void)
 	if (AnyOpen ()) return;
 	CancelPending ();
 	ShowFileDialog (FILE_SAVE);
+}
+qboolean EditorDialogs_QuitPending (void)
+{
+	return dialogs.pending == PENDING_QUIT && (IsOpen (&dialogs.confirm) || (dialogs.save_for_pending && IsOpen (&dialogs.file)));
+}
+void EditorDialogs_Quit (void)
+{
+	if (EditorDialogs_QuitPending ()) return;
+	dialogs.pending = PENDING_QUIT; dialogs.save_for_pending = false;
+	if (!Dirty ()) { RunPending (); return; }
+	if (!dialogs.context)
+	{
+		CancelPending ();
+		EditorUI_SetStatus ("Save your changes before quitting");
+		return;
+	}
+	if (IsOpen (&dialogs.file))
+	{
+		/* Keep the name already entered in Save As, including its replace prompt. */
+		if (dialogs.file_mode == FILE_SAVE) { dialogs.save_for_pending = true; return; }
+		UI_ClosePopup (dialogs.file.popup);
+	}
+	ShowConfirm (CONFIRM_UNSAVED);
 }
 /* ---- Command palette and shortcut list ---- */
 void EditorDialogs_ActionTitle (const editor_action_t *action, char *out, size_t size)
@@ -370,6 +414,229 @@ void EditorDialogs_Shortcuts (void)
 	for (size_t i = 0; EditorDialogs_DirectInput (i, &what, &input); ++i) UI_ListAddDetail (dialogs.shortcut_list, what, input);
 	UI_OpenPopup (dialogs.shortcuts.popup, true);
 }
+/* ---- Model browser ---- */
+static const editor_comp_model_t *ModelComponent (editor_node_id_t id)
+{
+	const editor_node_t *node = EditorNode_Get (EditorNodeUI_Document (), id);
+	return node ? EditorNode_GetComponent (node, EDITOR_COMP_MODEL) : NULL;
+}
+static const editor_model_asset_t *HighlightedModel (void)
+{
+	const int row = UI_ListSelected (dialogs.models.results);
+	return row >= 0 && dialogs.models.rows ? &dialogs.models.assets[dialogs.models.rows[row]] : NULL;
+}
+const char *EditorDialogs_ModelPreviewPath (void)
+{
+	const editor_model_asset_t *asset = IsOpen (&dialogs.models.dialog) ? HighlightedModel () : NULL;
+	return asset ? asset->path : NULL;
+}
+static void ModelsForget (void)
+{
+	free (dialogs.models.assets);
+	free (dialogs.models.rows);
+	dialogs.models.assets = NULL;
+	dialogs.models.rows = NULL;
+	dialogs.models.count = 0;
+}
+static void ModelHighlight (ui_control_t *control, void *user)
+{
+	(void)control;
+	(void)user;
+	const editor_model_asset_t *asset = HighlightedModel ();
+	char source[2 * MAX_QPATH + 4] = "";
+	if (asset) q_snprintf (source, sizeof (source), "%s / %s", asset->game, asset->source);
+	UI_SetText (dialogs.models.path, asset ? asset->path : (dialogs.models.count ? "No matching models" : "No models found"));
+	UI_SetText (dialogs.models.source, source);
+	UI_SetText (dialogs.models.message, "");
+	UI_SetEnabled (dialogs.models.use, asset != NULL);
+}
+/* Each search term can match any part of the path, including folders. */
+static qboolean ModelMatches (const char *path, const char *filter)
+{
+	if (!*filter) return true;
+	char name[MAX_QPATH];
+	q_strlcpy (name, path, sizeof (name));
+	for (char *p = name; *p; ++p) *p = (char)q_tolower ((unsigned char)*p);
+	while (*filter)
+	{
+		while (q_isspace ((unsigned char)*filter)) ++filter;
+		char term[MAX_QPATH];
+		size_t length = 0;
+		while (*filter && !q_isspace ((unsigned char)*filter))
+		{
+			if (length == sizeof (term) - 1) return false;
+			term[length++] = (char)q_tolower ((unsigned char)*filter++);
+		}
+		term[length] = 0;
+		if (length && !strstr (name, term)) return false;
+	}
+	return true;
+}
+static void ModelResults (const char *preferred)
+{
+	const int game_row = UI_ListSelected (dialogs.models.games);
+	const char *game = game_row > 0 ? UI_ListItem (dialogs.models.games, (size_t)game_row) : NULL;
+	const char *filter = UI_GetText (dialogs.models.search);
+	UI_ListClear (dialogs.models.results);
+	int selected = -1;
+	size_t shown = 0;
+	for (size_t i = 0; i < dialogs.models.count; ++i)
+	{
+		const editor_model_asset_t *asset = &dialogs.models.assets[i];
+		if ((game && strcmp (asset->game, game)) || !ModelMatches (asset->path, filter)) continue;
+		if (!UI_ListAdd (dialogs.models.results, asset->path)) break;
+		if (preferred && !strcmp (preferred, asset->path)) selected = (int)shown;
+		dialogs.models.rows[shown++] = i;
+	}
+	if (selected < 0 && shown) selected = 0;
+	UI_ListSelect (dialogs.models.results, selected);
+	ModelHighlight (NULL, NULL);
+}
+static void ModelFiltersChanged (ui_control_t *control, void *user)
+{
+	(void)control;
+	(void)user;
+	const editor_model_asset_t *asset = HighlightedModel ();
+	ModelResults (asset ? asset->path : NULL);
+}
+static void ModelFocusResults (ui_control_t *control, void *user)
+{
+	(void)control;
+	(void)user;
+	UI_Focus (dialogs.context, dialogs.models.results);
+}
+static bool ModelSearchKey (ui_control_t *control, const ui_event_t *event, void *user)
+{
+	(void)control;
+	(void)user;
+	if (event->type != UI_EVENT_KEY_DOWN || event->key != UI_KEY_DOWN) return false;
+	ModelFocusResults (NULL, NULL);
+	return true;
+}
+static void ModelAssign (const char *path)
+{
+	char error[160] = "", note[96] = "";
+	if (!EditorNodeUI_SetField (dialogs.models.node, "model.path", path, error, sizeof (error), note, sizeof (note)))
+	{
+		UI_SetText (dialogs.models.message, *error ? error : "Could not change the node's model");
+		return;
+	}
+	EditorUI_SetStatus (*note ? note : (*path ? "Model assigned" : "Model cleared"));
+	UI_ClosePopup (dialogs.models.dialog.popup);
+}
+static void ModelUse (ui_control_t *control, void *user)
+{
+	(void)control;
+	(void)user;
+	const editor_model_asset_t *asset = HighlightedModel ();
+	if (asset) ModelAssign (asset->path);
+}
+static void ModelClear (ui_control_t *control, void *user)
+{
+	(void)control;
+	(void)user;
+	ModelAssign ("");
+}
+static void ModelCancel (ui_control_t *control, void *user)
+{
+	(void)control;
+	(void)user;
+	UI_ClosePopup (dialogs.models.dialog.popup);
+}
+static int ModelGameOrder (const void *a, const void *b)
+{
+	return strcmp (*(const char *const *)a, *(const char *const *)b);
+}
+static void ModelGames (void)
+{
+	UI_ListClear (dialogs.models.games);
+	UI_ListAdd (dialogs.models.games, "All games");
+	UI_ListSelect (dialogs.models.games, 0);
+	if (!dialogs.models.count) return;
+	const char **names = malloc (dialogs.models.count * sizeof (*names));
+	if (!names) return;
+	for (size_t i = 0; i < dialogs.models.count; ++i) names[i] = dialogs.models.assets[i].game;
+	qsort (names, dialogs.models.count, sizeof (*names), ModelGameOrder);
+	for (size_t i = 0; i < dialogs.models.count; ++i)
+		if (*names[i] && (!i || strcmp (names[i - 1], names[i]))) UI_ListAdd (dialogs.models.games, names[i]);
+	free (names);
+}
+static void ModelsLayout (void)
+{
+	const float scale = EditorUI_Scale ();
+	const float width = CLAMP (1.0f, glwidth / scale - 24.0f, 820.0f);
+	const float height = CLAMP (1.0f, glheight / scale - 24.0f, 480.0f);
+	UI_SetRect (dialogs.models.dialog.popup, (ui_edges_t){0.5f, 0.5f, 0.5f, 0.5f},
+		(ui_edges_t){-width * 0.5f, -height * 0.5f, width * 0.5f, height * 0.5f});
+	UI_SetVisible (dialogs.models.preview, width >= 590.0f);
+}
+static qboolean CreateModelBrowser (ui_context_t *context)
+{
+	ui_dialog_t *dialog = &dialogs.models.dialog;
+	if (!UI_AddDialog (UI_Root (context), "Model Browser", 820, 480, dialog)) return false;
+	ui_control_t *search = UI_Add (dialog->body, UI_HBOX, "");
+	ui_control_t *columns = UI_Add (dialog->body, UI_HBOX, "");
+	if (!search || !columns || !UI_Add (search, UI_LABEL, "Search")) return false;
+	dialogs.models.search = UI_Add (search, UI_LINE_EDIT, "");
+	dialogs.models.games = UI_Add (columns, UI_LIST, "");
+	dialogs.models.results = UI_Add (columns, UI_LIST, "");
+	dialogs.models.preview = UI_Add (columns, UI_CUSTOM, "");
+	dialogs.models.path = UI_Add (dialog->body, UI_LABEL, "");
+	dialogs.models.source = UI_Add (dialog->body, UI_LABEL, "");
+	dialogs.models.message = UI_Add (dialog->body, UI_LABEL, "");
+	dialogs.models.clear = UI_AddDialogButton (dialog, "Clear Model", ModelClear, NULL);
+	dialogs.models.use = UI_AddDialogButton (dialog, "Use Model", ModelUse, NULL);
+	if (!dialogs.models.search || !dialogs.models.games || !dialogs.models.results || !dialogs.models.preview ||
+		!dialogs.models.path || !dialogs.models.source || !dialogs.models.message || !dialogs.models.clear || !dialogs.models.use ||
+		!UI_AddDialogButton (dialog, "Cancel", ModelCancel, NULL)) return false;
+	UI_SetSpacing (dialog->body, 6);
+	UI_SetPadding (search, 0);
+	UI_SetSpacing (search, 8);
+	UI_SetPadding (columns, 0);
+	UI_SetSpacing (columns, 8);
+	UI_SetExpand (columns, false, true);
+	UI_SetMinSize (dialogs.models.games, 112, 0);
+	UI_SetMinSize (dialogs.models.preview, 220, 0);
+	UI_SetExpand (dialogs.models.results, true, true);
+	UI_SetExpand (dialogs.models.search, true, false);
+	UI_SetDraw (dialogs.models.preview, EditorControls_DrawBrowserModel, NULL);
+	UI_SetTooltip (dialogs.models.games, "Filter by mounted game");
+	UI_SetTooltip (dialogs.models.search, "Search model names and folders");
+	UI_SetAction (dialogs.models.search, ModelFocusResults, NULL);
+	UI_SetAction (dialogs.models.games, ModelFocusResults, NULL);
+	UI_SetAction (dialogs.models.results, ModelUse, NULL);
+	UI_SetChanged (dialogs.models.search, ModelFiltersChanged, NULL);
+	UI_SetChanged (dialogs.models.games, ModelFiltersChanged, NULL);
+	UI_SetChanged (dialogs.models.results, ModelHighlight, NULL);
+	UI_SetEvent (dialogs.models.search, ModelSearchKey, NULL);
+	return true;
+}
+void EditorDialogs_Models (editor_node_id_t node)
+{
+	const editor_comp_model_t *model = ModelComponent (node);
+	if (!dialogs.context || AnyOpen () || !model) return;
+	CancelPending ();
+	ModelsForget ();
+	dialogs.models.node = node;
+	const editor_ui_adapter_t *api = Api ();
+	if (api->model_assets) dialogs.models.count = api->model_assets (api->context, &dialogs.models.assets);
+	if (dialogs.models.count)
+	{
+		dialogs.models.rows = malloc (dialogs.models.count * sizeof (*dialogs.models.rows));
+		if (!dialogs.models.rows) ModelsForget ();
+	}
+	UI_SetText (dialogs.models.search, "");
+	UI_SetEnabled (dialogs.models.clear, *model->path != 0);
+	ModelGames ();
+	ModelsLayout ();
+	ModelResults (model->path);
+	if (UI_OpenPopup (dialogs.models.dialog.popup, true))
+	{
+		UI_ListSelect (dialogs.models.results, UI_ListSelected (dialogs.models.results));
+		UI_Focus (dialogs.context, dialogs.models.results);
+	}
+}
+
 /* ---- Material browser ---- */
 #define EDITOR_BROWSER_CELL_WIDTH  104
 #define EDITOR_BROWSER_CELL_HEIGHT 124
@@ -601,7 +868,7 @@ qboolean EditorDialogs_Create (ui_context_t *context)
 {
 	EditorDialogs_Reset ();
 	if (!context || !UI_AddDialog (UI_Root (context), "Open map", 380, 320, &dialogs.file) ||
-		!UI_AddDialog (UI_Root (context), "Unsaved changes", 360, 92, &dialogs.confirm)) return false;
+		!UI_AddDialog (UI_Root (context), "Unsaved changes", 360, 92, &dialogs.confirm) || !CreateModelBrowser (context)) return false;
 	dialogs.name_row = UI_Add (dialogs.file.body, UI_HBOX, "");
 	ui_control_t *label = dialogs.name_row ? UI_Add (dialogs.name_row, UI_LABEL, "Name:") : NULL;
 	dialogs.name_edit = dialogs.name_row ? UI_Add (dialogs.name_row, UI_LINE_EDIT, "") : NULL;
@@ -697,10 +964,13 @@ qboolean EditorDialogs_Create (ui_context_t *context)
 void EditorDialogs_Reset (void)
 {
 	MaterialsForget ();
+	ModelsForget ();
 	memset (&dialogs, 0, sizeof (dialogs));
 }
 void EditorDialogs_Update (void)
 {
+	if (IsOpen (&dialogs.models.dialog)) ModelsLayout ();
+	else if (dialogs.models.assets) ModelsForget ();
 	const editor_ui_adapter_t *api = Api ();
 	const char *names[EDITOR_RECENT_SLOTS];
 	const size_t count = api->recent_maps ? api->recent_maps (api->context, names, EDITOR_RECENT_SLOTS) : 0;

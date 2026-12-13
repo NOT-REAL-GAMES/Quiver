@@ -493,26 +493,41 @@ bool EditorMap_AddModel (editor_map_t *map, const char *path, const double origi
 	return true;
 }
 
+void EditorMap_ModelAxes (const double angles[3], double axes[3][3])
+{
+	const double radians = 3.14159265358979323846 / 180;
+	const double cp = cos (angles[0] * radians), sp = sin (angles[0] * radians);
+	const double cy = cos (angles[1] * radians), sy = sin (angles[1] * radians);
+	const double cr = cos (angles[2] * radians), sr = sin (angles[2] * radians);
+	/* The alias renderer applies roll, negative pitch, then yaw. */
+	axes[0][0] = cy * cp;
+	axes[0][1] = sy * cp;
+	axes[0][2] = sp;
+	axes[1][0] = -cy * sp * sr - sy * cr;
+	axes[1][1] = -sy * sp * sr + cy * cr;
+	axes[1][2] = cp * sr;
+	axes[2][0] = -cy * sp * cr + sy * sr;
+	axes[2][1] = -sy * sp * cr - cy * sr;
+	axes[2][2] = cp * cr;
+}
+
 bool EditorMap_ModelCorners (const editor_map_model_t *model, const double mins[3], const double maxs[3], double corners[8][3])
 {
 	if (!mins || !maxs || !corners || !EditorMap_ValidModel (model)) return false;
 	for(unsigned a=0;a<3;++a)if(!isfinite(mins[a]) || !isfinite(maxs[a]) || mins[a]>maxs[a])return false;
-	const double radians=3.14159265358979323846/180;
-	double cp=cos(model->angles[0]*radians),sp=sin(model->angles[0]*radians);
-	double cy=cos(model->angles[1]*radians),sy=sin(model->angles[1]*radians);
-	double cr=cos(model->angles[2]*radians),sr=sin(model->angles[2]*radians);
+	double axes[3][3];
+	EditorMap_ModelAxes (model->angles, axes);
 	double result[8][3];
 	for(unsigned i=0;i<8;++i)
 	{
 		double x=(i&1?maxs[0]:mins[0])*model->modelscale;
 		double y=(i&2?maxs[1]:mins[1])*model->modelscale;
 		double z=(i&4?maxs[2]:mins[2])*model->modelscale;
-		double ry=cr*y-sr*z,rz=sr*y+cr*z;
-		double px=cp*x-sp*rz,pz=sp*x+cp*rz;
-		result[i][0]=model->origin[0]+cy*px-sy*ry;
-		result[i][1]=model->origin[1]+sy*px+cy*ry;
-		result[i][2]=model->origin[2]+pz;
-		for(unsigned a=0;a<3;++a)if(!isfinite(result[i][a]) || fabs(result[i][a])>FLT_MAX)return false;
+		for (unsigned a = 0; a < 3; ++a)
+		{
+			result[i][a] = model->origin[a] + x * axes[0][a] + y * axes[1][a] + z * axes[2][a];
+			if (!isfinite (result[i][a]) || fabs (result[i][a]) > FLT_MAX) return false;
+		}
 	}
 	memcpy(corners,result,sizeof(result));return true;
 }
