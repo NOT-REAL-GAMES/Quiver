@@ -192,12 +192,61 @@ static void Bounds (void)
 	assert (!EditorCompletion_Query (&one, 1, 0, 0, rows, 1, NULL, NULL));
 }
 
+static void Outline (void)
+{
+	static const char qs[] =
+		"// Comment with UTF-8: \xc3\xa9\r\n"
+		"/* component Hidden { float fake; } */\n"
+		"component ShootablePadlock { entity door; }\n"
+		"persist component PlayerData { float visits; }\n"
+		"persist float secrets = 0;\n"
+		"float power = clamp(0, 1, 2), count;\n"
+		"string text = \"component Pretend { float fake; }\";\n"
+		"system unlock(entity lock) with ShootablePadlock, NodeModel { float local; }\n"
+		"on door_opens { float hidden; }\n"
+		"void arm_shootable_padlock(entity lock) { float still_editing;";
+	static const char qc[] =
+		"#define FRAME_IDLE 0 \\\r\n float hidden_by_continuation\r\n"
+		".vector origin, velocity; .void() think;\n"
+		"void(entity e, vector o) setorigin = #2;\n"
+		"void() attack = [ $attack1, attack2 ] { local float ignored; };\n"
+		"void() next;\n"
+		"float power[MAX_POWER];";
+	static const char *const qs_name[] = {"ShootablePadlock", "PlayerData", "secrets", "power", "count", "text", "unlock", "door_opens", "arm_shootable_padlock"};
+	static const char *const qs_kind[] = {"Component", "Component", "Persistent", "Global", "Global", "Global", "System", "Event", "Function"};
+	static const char *const qc_name[] = {"FRAME_IDLE", "origin", "velocity", "think", "setorigin", "attack", "next", "power"};
+	static const char *const qc_kind[] = {"Macro", "Field", "Field", "Field", "Function", "Function", "Function", "Global"};
+	editor_outline_symbol_t  symbols[16];
+
+	assert (EditorCompletion_Outline (qs, true, NULL, 0) == sizeof (qs_name) / sizeof (*qs_name));
+	assert (EditorCompletion_Outline (qs, true, symbols, 1) == sizeof (qs_name) / sizeof (*qs_name));
+	assert (!strcmp (symbols[0].name, "ShootablePadlock"));
+	assert (symbols[0].offset == (size_t)(strstr (qs, "ShootablePadlock") - qs));
+	for (int script = 0; script < 2; ++script)
+	{
+		const char		 *text = script ? qs : qc;
+		const char *const *names = script ? qs_name : qc_name;
+		const char *const *kinds = script ? qs_kind : qc_kind;
+		size_t			  length = script ? sizeof (qs_name) / sizeof (*qs_name) : sizeof (qc_name) / sizeof (*qc_name);
+		assert (EditorCompletion_Outline (text, script, symbols, sizeof (symbols) / sizeof (*symbols)) == length);
+		for (size_t i = 0; i < length; ++i)
+		{
+			assert (!strcmp (symbols[i].name, names[i]));
+			assert (!strcmp (symbols[i].kind, kinds[i]));
+			assert (!strncmp (text + symbols[i].offset, names[i], strlen (names[i])));
+			if (i) assert (symbols[i - 1].offset < symbols[i].offset);
+		}
+	}
+	assert (!EditorCompletion_Outline ("", true, symbols, 16));
+}
+
 int main (void)
 {
 	QuakeC ();
 	QuiverScript ();
 	Scope ();
 	Bounds ();
+	Outline ();
 	puts ("Script completion tests passed");
 	return 0;
 }

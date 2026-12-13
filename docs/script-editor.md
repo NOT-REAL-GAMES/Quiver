@@ -8,6 +8,32 @@ Each map can have one [QuiverScript](quiverscript.md) world script.
 All maps in the current game or mod share one QuakeC project.
 For practical scripting recipes, see [Writing QuiverScript](quiverscript-guide.md).
 
+## Project explorer
+
+**Files** shows the map's assigned world script, the folder tree under the
+game's `scripts/` directory, and the sources in the active custom QuakeC
+project. Select a folder to expand or collapse it. Filtering matches
+file paths as you type and shows the folders containing matches.
+
+**Outline** lists declarations in the current tab, including unsaved
+edits. Filter by symbol name or kind, and select a match to jump to it.
+For HLD, open `scripts/gus.qs`, switch to **Outline**, and filter for
+`ShootablePadlock`.
+
+| Controller | Action |
+| --- | --- |
+| L1 / LB | Focus Files |
+| R1 / RB | Focus Outline |
+| D-pad | Move between rows or navigate folders |
+| A | Open a file or folder, jump to a declaration, or accept the filter |
+| X | Edit the filter in the current pane |
+| B | Cancel filtering or return to the code |
+| Y in Files | Open the QuakeC project prompt |
+
+Click **Files** or **Outline** to switch panes with a mouse. `F6`
+moves keyboard focus between the explorer and the code. `Ctrl+F` edits
+the filter in the current pane.
+
 ## Try a world script
 
 1. Press `Ctrl+O` and enter `scripts/test_lights.qs`. A new path opens
@@ -27,14 +53,13 @@ For practical scripting recipes, see [Writing QuiverScript](quiverscript-guide.m
 5. To keep both changes, press `Ctrl+S` in the script tab, then `F4` and
    `Ctrl+S` in the map. The map stores the script path.
 
-The sidebar lists scripts directly under the game's `scripts/` folder.
-Use `Ctrl+O` for other game-relative paths, including subfolders.
+Use `Ctrl+O` for other game-relative script paths.
 To detach a script, clear **World script (.qs)** in the map's Properties
 inspector and press `Enter`.
 
 ## QuakeC projects
 
-Under **QuakeC project**, choose **New** to copy the bundled id1 code
+In **Files**, choose **New** to copy the bundled id1 code
 into the current game's `src/` folder. That folder must not already exist.
 For an existing project, choose **Open...** (`Ctrl+Shift+O`) and enter
 the absolute or game-relative path to `progs.src`.

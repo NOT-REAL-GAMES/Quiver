@@ -4,10 +4,13 @@
 #define QUIVER_EDITOR_SCRIPTS_H
 void		EditorScripts_EnterGame (void);
 void		EditorScripts_Shutdown (void);
+void		EditorScripts_ResetExplorer (void);
 void		EditorScripts_DropSnapshot (void);
 void		EditorScripts_Show (void);
 void		EditorScripts_ShowMap (void);
+void		EditorScripts_FocusExplorer (void);
 qboolean	EditorScripts_Active (void);
+qboolean	EditorScripts_WantsText (void);
 qboolean	EditorScripts_HasProject (void);
 qboolean	EditorScripts_CanLeave (void);
 qboolean	EditorScripts_CanSwitchGame (void);

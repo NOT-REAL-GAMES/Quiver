@@ -560,3 +560,126 @@ done:
 	free (prior.items);
 	return written;
 }
+
+static bool OutlineName (token_t token)
+{
+	return token.kind == WORD && token.text[0] != '$';
+}
+
+static void OutlineAdd (editor_outline_symbol_t *results, size_t capacity, size_t *count, const char *text, token_t name, const char *kind)
+{
+	if (!OutlineName (name) || name.len >= sizeof (results->name)) return;
+	if (results && *count < capacity)
+	{
+		editor_outline_symbol_t *symbol = &results[*count];
+		memcpy (symbol->name, name.text, name.len);
+		symbol->name[name.len] = 0;
+		symbol->kind = kind;
+		symbol->offset = (size_t)(name.text - text);
+	}
+	++*count;
+}
+
+/* Skip initializers and system filters until the next declaration or body.
+ * Brackets occur in QuakeC frame annotations and array declarators. */
+static size_t OutlineTail (const token_t *t, size_t i, size_t n, bool comma)
+{
+	size_t brackets = 0;
+	for (; i < n; ++i)
+	{
+		if (t[i].kind == ';' || t[i].kind == '{' || (comma && !brackets && t[i].kind == ',')) break;
+		if (t[i].kind == '[') ++brackets;
+		if (t[i].kind == ']' && brackets) --brackets;
+		if (t[i].kind == '(')
+		{
+			if (t[i].match >= n) return n;
+			i = t[i].match;
+		}
+	}
+	return i;
+}
+
+static const char *OutlineDirectiveEnd (const char *p)
+{
+	/* A continued directive can contain tokens which look like declarations. */
+	for (;;)
+	{
+		const char *end = p + strcspn (p, "\r\n");
+		if (end == p || !*end || end[-1] != '\\') return end;
+		p = end + (end[0] == '\r' && end[1] == '\n' ? 2 : 1);
+	}
+}
+
+size_t EditorCompletion_Outline (const char *text, bool qs, editor_outline_symbol_t *results, size_t capacity)
+{
+	if (!text) return 0;
+	tokens_t tokens = {0};
+	if (!Tokenize (&tokens, text, text + strlen (text), false))
+	{
+		free (tokens.items);
+		return 0;
+	}
+	const token_t *t = tokens.items;
+	const size_t   n = tokens.n;
+	size_t		   count = 0;
+	for (size_t i = 0; i < n;)
+	{
+		if (t[i].kind == '{' || t[i].kind == '(')
+		{
+			i = t[i].match < n ? t[i].match + 1 : n;
+			continue;
+		}
+		if (t[i].kind == '#')
+		{
+			const char *end = OutlineDirectiveEnd (t[i].text);
+			if (i + 2 < n && Is (t[i + 1], "define") && t[i + 2].text < end)
+				OutlineAdd (results, capacity, &count, text, t[i + 2], "Macro");
+			do
+				++i;
+			while (i < n && t[i].text < end);
+			continue;
+		}
+
+		bool persisted = qs && Is (t[i], "persist");
+		if (persisted && ++i == n) break;
+		const char *special = NULL;
+		if (qs)
+		{
+			if (Is (t[i], "component")) special = "Component";
+			else if (Is (t[i], "system")) special = "System";
+			else if (Is (t[i], "on")) special = "Event";
+		}
+		if (special && OutlineName (t[i + 1]))
+		{
+			OutlineAdd (results, capacity, &count, text, t[i + 1], special);
+			i = OutlineTail (t, i + 2, n, false);
+			continue;
+		}
+		if (!TypeName (t[i]))
+		{
+			++i;
+			continue;
+		}
+
+		bool field = !qs && i && t[i - 1].kind == '.';
+		bool qc_function = !qs && t[i + 1].kind == '(';
+		++i;
+		if (qc_function) i = t[i].match < n ? t[i].match + 1 : n;
+		while (i < n && OutlineName (t[i]))
+		{
+			const token_t name = t[i++];
+			bool		  named_function = t[i].kind == '(';
+			if (named_function) i = t[i].match < n ? t[i].match + 1 : n;
+			const char *kind = "Global";
+			if (field) kind = "Field";
+			else if (qc_function || named_function) kind = "Function";
+			else if (persisted) kind = "Persistent";
+			OutlineAdd (results, capacity, &count, text, name, kind);
+			if (i < n && (t[i].kind == '=' || t[i].kind == '[')) i = OutlineTail (t, i, n, true);
+			if (i == n || t[i].kind != ',') break;
+			++i;
+		}
+	}
+	free (tokens.items);
+	return count;
+}

@@ -1066,7 +1066,7 @@ void Key_GamepadNavigate (int key, qboolean repeat)
 		break;
 	case key_game:
 		if (EditorUI_IsActive () && EditorScripts_Active ())
-			EditorScripts_Key (arrows[key - K_DPAD_UP], true, false, false);
+			EditorScripts_Key (key, true, false, false);
 		else if (EditorUI_IsActive ())
 			EditorUI_GamepadKey (key, true);
 		else
@@ -1158,9 +1158,8 @@ void Key_EventWithKeycode (int key, qboolean down, int keycode)
 
 	if (key_dest == key_game && EditorUI_IsActive () && EditorScripts_Active ())
 	{
-		static const int script_gamepad_keys[] = {K_UPARROW, K_DOWNARROW, K_LEFTARROW, K_RIGHTARROW, K_ENTER, K_ESCAPE};
-		if (physical_key >= K_DPAD_UP && physical_key <= K_BBUTTON)
-			key = script_gamepad_keys[physical_key - K_DPAD_UP];
+		if (physical_key >= K_LTHUMB && physical_key <= K_TOUCHPAD)
+			key = physical_key;
 		if (down && repeat && (key == K_F9 || key == K_F4)) return;
 		EditorScripts_Key (key, down, keydown[K_CTRL], keydown[K_SHIFT]);
 		return;
@@ -1441,7 +1440,7 @@ qboolean Key_TextEntry (void)
 	if (ModelEditor_IsActive () && key_dest == key_game)
 		return ModelEditor_WantsText ();
 	if (EditorUI_IsActive () && key_dest == key_game)
-		return EditorScripts_Active () || EditorControls_WantsText ();
+		return EditorScripts_Active () ? EditorScripts_WantsText () : EditorControls_WantsText ();
 
 	switch (key_dest)
 	{

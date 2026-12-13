@@ -6,13 +6,35 @@
 #include "editor_scripts.h"
 #include "editor_workspace.h"
 #include "editor_tools.h"
+#include "in_sdl.h"
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <direct.h>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #endif
 
 script_workspace_t workspace;
 #define ws workspace
+
+typedef struct
+{
+	char *path;
+	bool  quakec;
+} explorer_folder_t;
+
+static struct
+{
+	script_explorer_row_t *rows;
+	size_t				   count, capacity;
+	explorer_folder_t	  *toggled;
+	size_t				   toggle_count;
+	char				   filter[MAX_OSPATH];
+	bool				   dirty;
+} explorer = {.dirty = true};
+
 /* Remember the actual source list used by the running build. The user may
  * choose a different project while the playtest window is open. */
 static struct
@@ -160,6 +182,7 @@ qboolean EditorScripts_CanLeave (void)
 }
 static void FreeSources (void)
 {
+	explorer.dirty = true;
 	for (size_t i = 0; i < ws.project.count; i++)
 		free (ws.disk[i]);
 	free (ws.sources);
@@ -176,11 +199,18 @@ static void FreeTab (script_tab_t *tab)
 }
 static void ClearList (void)
 {
+	explorer.dirty = true;
 	for (size_t i = 0; i < ws.script_count; i++)
 		free (ws.scripts[i]);
 	free (ws.scripts);
 	ws.scripts = NULL;
 	ws.script_count = 0;
+}
+static void ClearExplorerRows (void)
+{
+	for (size_t i = 0; i < explorer.count; ++i)
+		free ((void *)explorer.rows[i].path);
+	explorer.count = 0;
 }
 void EditorScripts_DropSnapshot (void)
 {
@@ -197,9 +227,17 @@ void EditorScripts_DropSnapshot (void)
 }
 void EditorScripts_Shutdown (void)
 {
+	EditorScripts_ResetExplorer ();
 	EditorScripts_DropSnapshot ();
 	FreeSources ();
 	ClearList ();
+	ClearExplorerRows ();
+	for (size_t i = 0; i < explorer.toggle_count; ++i)
+		free (explorer.toggled[i].path);
+	free (explorer.rows);
+	free (explorer.toggled);
+	memset (&explorer, 0, sizeof (explorer));
+	explorer.dirty = true;
 	for (int i = 0; i < ws.count; i++)
 		FreeTab (ws.tabs[i]);
 	free (ws.tabs);
@@ -208,37 +246,216 @@ void EditorScripts_Shutdown (void)
 }
 static int CompareFiles (const void *a, const void *b)
 {
-	return strcmp (*(char *const *)a, *(char *const *)b);
+	const char *left = *(char *const *)a, *right = *(char *const *)b;
+	while (*left && *left == *right)
+	{
+		++left;
+		++right;
+	}
+	const bool left_folder = strchr (left, '/') != NULL, right_folder = strchr (right, '/') != NULL;
+	return left_folder != right_folder ? (left_folder ? -1 : 1) : strcmp (left, right);
+}
+
+/* Avoid discovering linked trees, and never present devices or pipes as
+ * scripts. The selected game directory itself may be a link. */
+static bool OrdinaryEntry (const char *path, bool folder)
+{
+#ifdef _WIN32
+	wchar_t wide[MAX_PATH];
+	if (!MultiByteToWideChar (CP_UTF8, 0, path, -1, wide, countof (wide)))
+		return false;
+	DWORD attributes = GetFileAttributesW (wide);
+	return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) &&
+		   ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) == folder;
+#else
+	struct stat st;
+	return lstat (path, &st) == 0 && (folder ? S_ISDIR (st.st_mode) : S_ISREG (st.st_mode));
+#endif
+}
+static bool ScanScripts (const char *relative, size_t *capacity)
+{
+	char dir[MAX_OSPATH];
+#ifdef _WIN32
+	/* Sys_FindFirst adds its wildcard before converting to wide characters. */
+	if (strlen (ws.game) + strlen (relative) + 5 >= MAX_PATH)
+		return true;
+#endif
+	if (!Path (dir, ws.game, relative) || !OrdinaryEntry (dir, true))
+		return true;
+	for (findfile_t *f = Sys_FindFirst (dir, NULL); f; f = Sys_FindNext (f))
+	{
+		if ((f->attribs & FA_DIRECTORY) && f->name[0] == '.')
+			continue;
+		char child[sizeof (ws.build_world)];
+		const int n = q_snprintf (child, sizeof (child), "%s/%s", relative, f->name);
+		if (n < 0 || n >= (int)sizeof (child))
+			continue;
+		if (f->attribs & FA_DIRECTORY)
+		{
+			if (ScanScripts (child, capacity))
+				continue;
+			Sys_FindClose (f);
+			return false;
+		}
+		char full[MAX_OSPATH];
+		if (!Workspace_ValidScriptPath (child) || !Path (full, ws.game, child) || !OrdinaryEntry (full, false))
+			continue;
+		if (ws.script_count == *capacity)
+		{
+			size_t next = *capacity ? *capacity * 2 : 32;
+			char **items = realloc (ws.scripts, next * sizeof (*items));
+			if (!items)
+			{
+				Sys_FindClose (f);
+				return false;
+			}
+			ws.scripts = items;
+			*capacity = next;
+		}
+		char *item = strdup (child);
+		if (!item)
+		{
+			Sys_FindClose (f);
+			return false;
+		}
+		ws.scripts[ws.script_count++] = item;
+	}
+	return true;
 }
 void Workspace_Scan (void)
 {
 	ClearList ();
-	ws.tree_scroll = 0;
-	char dir[MAX_OSPATH];
-	if (!Path (dir, ws.game, "scripts"))
-		return;
-	for (findfile_t *f = Sys_FindFirst (dir, "qs"); f; f = Sys_FindNext (f))
-	{
-		if (f->attribs & FA_DIRECTORY)
-			continue;
-		if (!strncmp (Workspace_World (), "scripts/", 8) && !strcmp (Workspace_World () + 8, f->name))
-			continue;
-		size_t size = strlen (f->name) + 9;
-		char  *item = malloc (size);
-		if (!item)
-			continue;
-		char **items = realloc (ws.scripts, (ws.script_count + 1) * sizeof (*items));
-		if (!items)
-		{
-			free (item);
-			continue;
-		}
-		ws.scripts = items;
-		q_snprintf (item, size, "scripts/%s", f->name);
-		ws.scripts[ws.script_count++] = item;
-	}
+	size_t capacity = 0;
+	ScanScripts ("scripts", &capacity);
 	if (ws.script_count > 1)
 		qsort (ws.scripts, ws.script_count, sizeof (*ws.scripts), CompareFiles);
+}
+
+static size_t ToggledFolder (const char *path, bool quakec)
+{
+	for (size_t i = 0; i < explorer.toggle_count; ++i)
+		if (explorer.toggled[i].quakec == quakec && !strcmp (explorer.toggled[i].path, path))
+			return i;
+	return explorer.toggle_count;
+}
+void Workspace_ToggleFolder (const script_explorer_row_t *row)
+{
+	if (!row || !row->folder)
+		return;
+	size_t i = ToggledFolder (row->path, row->quakec);
+	if (i < explorer.toggle_count)
+	{
+		free (explorer.toggled[i].path);
+		explorer.toggled[i] = explorer.toggled[--explorer.toggle_count];
+	}
+	else
+	{
+		char *path = strdup (row->path);
+		if (!path)
+			return;
+		explorer_folder_t *folders = realloc (explorer.toggled, (i + 1) * sizeof (*folders));
+		if (!folders)
+		{
+			free (path);
+			return;
+		}
+		explorer.toggled = folders;
+		explorer.toggled[i] = (explorer_folder_t){path, row->quakec};
+		explorer.toggle_count++;
+	}
+	explorer.dirty = true;
+}
+static bool AppendExplorerRow (const char *path, size_t length, int depth, bool folder, bool quakec)
+{
+	if (explorer.count == explorer.capacity)
+	{
+		size_t next = explorer.capacity ? explorer.capacity * 2 : 32;
+		script_explorer_row_t *rows = realloc (explorer.rows, next * sizeof (*rows));
+		if (!rows)
+			return false;
+		explorer.rows = rows;
+		explorer.capacity = next;
+	}
+	char *copy = malloc (length + 1);
+	if (!copy)
+		return false;
+	memcpy (copy, path, length);
+	copy[length] = 0;
+	const char *slash = strrchr (copy, '/');
+	const char *name = slash ? slash + 1 : copy;
+	if (!depth)
+		name = quakec ? (ws.custom ? "QuakeC" : "QuakeC / Bundled") : "Scripts";
+	const bool expanded = folder && (*explorer.filter || ((!depth) != (ToggledFolder (copy, quakec) < explorer.toggle_count)));
+	explorer.rows[explorer.count++] = (script_explorer_row_t){copy, name, depth, folder, expanded, quakec};
+	return true;
+}
+static void ExplorerGroup (char *const *files, size_t count, bool quakec)
+{
+	/* Sorted paths visit the members of a folder consecutively. Keep the
+	 * ancestor rows of the last visible path so each folder is drawn once. */
+	size_t parents[MAX_OSPATH / 2 + 2];
+	size_t levels = 0;
+	const char *root = quakec ? "" : "scripts";
+	if (!*explorer.filter)
+	{
+		if (!AppendExplorerRow (root, strlen (root), 0, true, quakec) || !explorer.rows[explorer.count - 1].expanded)
+			return;
+		levels = 1;
+	}
+	for (size_t i = 0; i < count; ++i)
+	{
+		const char *path = files[i];
+		if (*explorer.filter && !q_strcasestr (path, explorer.filter))
+			continue;
+		if (!levels)
+		{
+			if (!AppendExplorerRow (root, strlen (root), 0, true, quakec))
+				return;
+			levels = 1;
+		}
+		const char *slash = strchr (path + (quakec ? 0 : sizeof ("scripts/") - 1), '/');
+		size_t depth = 1;
+		for (; slash && depth < countof (parents); ++depth, slash = strchr (slash + 1, '/'))
+		{
+			const size_t length = (size_t)(slash - path);
+			if (depth >= levels || strlen (explorer.rows[parents[depth]].path) != length ||
+				strncmp (explorer.rows[parents[depth]].path, path, length))
+			{
+				parents[depth] = explorer.count;
+				levels = depth + 1;
+				if (!AppendExplorerRow (path, length, (int)depth, true, quakec))
+					return;
+			}
+			if (!explorer.rows[parents[depth]].expanded)
+				break;
+		}
+		if (!slash && !AppendExplorerRow (path, strlen (path), (int)depth, false, quakec))
+			return;
+	}
+}
+const script_explorer_row_t *Workspace_ExplorerRows (const char *filter, size_t *count)
+{
+	if (!filter)
+		filter = "";
+	if (explorer.dirty || strcmp (explorer.filter, filter))
+	{
+		q_strlcpy (explorer.filter, filter, sizeof (explorer.filter));
+		ClearExplorerRows ();
+		ExplorerGroup (ws.scripts, ws.script_count, false);
+		/* Display alphabetically without changing compilation order. */
+		char **files = ws.custom && ws.project.count ? malloc (ws.project.count * sizeof (*files)) : NULL;
+		if (files)
+		{
+			memcpy (files, ws.project.files, ws.project.count * sizeof (*files));
+			qsort (files, ws.project.count, sizeof (*files), CompareFiles);
+		}
+		ExplorerGroup (files, files ? ws.project.count : 0, true);
+		free (files);
+		explorer.dirty = false;
+	}
+	if (count)
+		*count = explorer.count;
+	return explorer.rows;
 }
 /* A failed selection never destroys a working index or its open files. */
 static bool LoadSources (const char *dir, bool selecting)
@@ -373,7 +590,7 @@ bool Workspace_Project (const char *name, bool create)
 		}
 	ws.custom = create || (name && *name);
 	q_strlcpy (ws.directory, ws.custom ? dir : "", sizeof (ws.directory));
-	ws.tree_scroll = ws.match_count = 0;
+	ws.match_count = 0;
 	ws.stale = true;
 	ws.diagnostic[0] = 0;
 	/* Keep the default src/ and other local projects portable with the mod. */
@@ -456,7 +673,10 @@ void EditorScripts_Show (void)
 	Workspace_Scan ();
 	if (!ws.count && *Workspace_World ())
 		Workspace_Open (Workspace_World (), false);
-	if (!LoadSources (ws.custom ? ws.directory : ws.bundled, false))
+	const bool loaded = LoadSources (ws.custom ? ws.directory : ws.bundled, false);
+	if (IN_GamepadInputActive ())
+		EditorScripts_FocusExplorer ();
+	if (!loaded)
 		return;
 	if (!ws.count)
 		Message ("Open a script or choose a QuakeC project");

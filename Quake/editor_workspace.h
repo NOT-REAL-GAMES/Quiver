@@ -31,7 +31,7 @@ typedef struct
 	char					  **scripts;
 	size_t						script_count;
 	script_tab_t			  **tabs;
-	int							count, selected, first_tab, tree_scroll;
+	int							count, selected, first_tab;
 	editor_completion_t			matches[SCRIPT_MATCHES];
 	int							match_count, choice, first_choice;
 	size_t						start, end;
@@ -53,4 +53,15 @@ void					  Workspace_Edited (void);
 void					  Workspace_Complete (bool manual);
 void					  Workspace_Scan (void);
 void					  Workspace_RefreshInspector (void);
+
+typedef struct
+{
+	const char *path, *name;
+	int			depth;
+	bool		folder, expanded, quakec;
+} script_explorer_row_t;
+
+/* Rows are cached until the file list, filter, or folder state changes. */
+const script_explorer_row_t *Workspace_ExplorerRows (const char *filter, size_t *count);
+void						 Workspace_ToggleFolder (const script_explorer_row_t *row);
 #endif

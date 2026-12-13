@@ -18,13 +18,40 @@ enum
 	ROW = 21,
 	CELL = 9,
 	ITEM = 24,
-	TREE = 124,
+	PANE_TABS = 46,
+	FILTER_Y = 80,
+	FILTER_H = 28,
+	TREE = 116,
 	CHOICE = 25,
 	DETAIL = 28
 };
+typedef enum
+{
+	EXPLORER_FILES,
+	EXPLORER_OUTLINE,
+	EXPLORER_PANES
+} explorer_pane_t;
+static struct
+{
+	explorer_pane_t pane;
+	bool focused, filtering, world_row;
+	int selection[EXPLORER_PANES], scroll[EXPLORER_PANES];
+	editor_text_document_t filter[EXPLORER_PANES];
+	char original_filter[MAX_OSPATH];
+	const script_explorer_row_t *files;
+	size_t file_count;
+	editor_outline_symbol_t *symbols;
+	size_t symbol_count, symbol_capacity;
+	const script_tab_t *outline_tab;
+	const char *outline_text;
+	size_t outline_revision;
+	bool outline_stale;
+	char outline_filter[MAX_OSPATH];
+} explorer;
 typedef struct
 {
 	int w, h, side, x, y, rows, cols, visible_tabs, tab_width;
+	int explorer_bottom, explorer_rows;
 	int popup_x, popup_y, popup_w, popup_rows;
 	int dialog_x, dialog_y, dialog_w;
 	int line, col, cx, cy;
@@ -46,6 +73,8 @@ static layout_t Layout (void)
 	l.cols = q_max (1, (l.w - l.x - 16) / CELL);
 	l.visible_tabs = q_max (1, (l.w - l.side - 56) / 145);
 	l.tab_width = q_min (202, (l.w - l.side - 56) / l.visible_tabs);
+	l.explorer_bottom = l.h - FOOT - (explorer.pane == EXPLORER_FILES ? 103 : 42);
+	l.explorer_rows = q_max (1, (l.explorer_bottom - TREE) / ITEM);
 	l.dialog_w = q_min (540, l.w - 32);
 	l.dialog_x = (l.w - l.dialog_w) / 2;
 	l.dialog_y = (l.h - 162) / 2;
@@ -86,10 +115,163 @@ static int PopupFirst (const layout_t *l)
 {
 	return q_min (Follow (ws.first_choice, ws.choice, l->popup_rows), ws.match_count - l->popup_rows);
 }
+void EditorScripts_ResetExplorer (void)
+{
+	for (int i = 0; i < EXPLORER_PANES; ++i)
+		EditorDoc_Free (&explorer.filter[i]);
+	free (explorer.symbols);
+	memset (&explorer, 0, sizeof (explorer));
+}
+
+static editor_text_document_t *ExplorerFilter (void)
+{
+	return &explorer.filter[explorer.pane];
+}
+
+static const char *ExplorerQuery (void)
+{
+	const editor_text_document_t *doc = ExplorerFilter ();
+	return doc->text ? doc->text : "";
+}
+
+static void RefreshOutline (const char *query)
+{
+	const script_tab_t *tab = Workspace_Tab ();
+	const char *text = tab ? tab->doc.text : NULL;
+	const size_t revision = tab ? tab->doc.revision : 0;
+	if (!explorer.outline_stale && explorer.outline_tab == tab && explorer.outline_text == text &&
+		explorer.outline_revision == revision && !strcmp (explorer.outline_filter, query))
+		return;
+
+	explorer.outline_stale = false;
+	explorer.outline_tab = tab;
+	explorer.outline_text = text;
+	explorer.outline_revision = revision;
+	q_strlcpy (explorer.outline_filter, query, sizeof (explorer.outline_filter));
+	explorer.symbol_count = 0;
+	if (!text)
+		return;
+
+	size_t count = EditorCompletion_Outline (text, tab->world_language, NULL, 0);
+	if (count > explorer.symbol_capacity)
+	{
+		if (count > SIZE_MAX / sizeof (*explorer.symbols))
+			return;
+		editor_outline_symbol_t *symbols = realloc (explorer.symbols, count * sizeof (*symbols));
+		if (!symbols)
+			return;
+		explorer.symbols = symbols;
+		explorer.symbol_capacity = count;
+	}
+	if (!count)
+		return;
+	const size_t parsed = EditorCompletion_Outline (text, tab->world_language, explorer.symbols, count);
+	count = q_min (count, parsed);
+	for (size_t i = 0; i < count; ++i)
+	{
+		const editor_outline_symbol_t *item = &explorer.symbols[i];
+		if (!*query || q_strcasestr (item->name, query) || q_strcasestr (item->kind, query))
+			explorer.symbols[explorer.symbol_count++] = *item;
+	}
+}
+
+static int ExplorerCount (void)
+{
+	return explorer.pane == EXPLORER_FILES ? (int)explorer.file_count + explorer.world_row : (int)explorer.symbol_count;
+}
+
+static void SyncExplorer (const layout_t *l)
+{
+	const char *query = ExplorerQuery ();
+	if (explorer.pane == EXPLORER_FILES)
+	{
+		explorer.world_row = !*query && *Workspace_World ();
+		explorer.files = Workspace_ExplorerRows (query, &explorer.file_count);
+	}
+	else
+		RefreshOutline (query);
+
+	const int end = q_max (0, ExplorerCount () - 1);
+	int *selection = &explorer.selection[explorer.pane], *scroll = &explorer.scroll[explorer.pane];
+	*selection = CLAMP (0, *selection, end);
+	*scroll = CLAMP (0, *scroll, q_max (0, ExplorerCount () - l->explorer_rows));
+}
+
+static void ChooseExplorerRow (const layout_t *l, int row)
+{
+	const int end = q_max (0, ExplorerCount () - 1);
+	int *selection = &explorer.selection[explorer.pane], *scroll = &explorer.scroll[explorer.pane];
+	*selection = CLAMP (0, row, end);
+	*scroll = Follow (*scroll, *selection, l->explorer_rows);
+}
+
+static void FocusPane (explorer_pane_t pane)
+{
+	explorer.pane = pane;
+	explorer.focused = true;
+	explorer.filtering = false;
+	ws.dragging = false;
+	ws.match_count = 0;
+	const layout_t l = Layout ();
+	SyncExplorer (&l);
+	ChooseExplorerRow (&l, explorer.selection[pane]);
+}
+void EditorScripts_FocusExplorer (void)
+{
+	FocusPane (explorer.pane);
+}
+
+static void StartFilter (void)
+{
+	if (explorer.filtering)
+		return;
+	FocusPane (explorer.pane);
+	editor_text_document_t *filter = ExplorerFilter ();
+	if (!filter->text && !EditorDoc_Init (filter, ""))
+		return;
+	q_strlcpy (explorer.original_filter, filter->text, sizeof (explorer.original_filter));
+	filter->anchor = 0;
+	filter->cursor = filter->length;
+	explorer.filtering = true;
+}
+
+static void StopFilter (bool cancel)
+{
+	editor_text_document_t *filter = ExplorerFilter ();
+	if (cancel && strcmp (filter->text, explorer.original_filter))
+		EditorDoc_Replace (filter, 0, filter->length, explorer.original_filter);
+	explorer.filtering = false;
+	const layout_t l = Layout ();
+	SyncExplorer (&l);
+	int row = explorer.selection[explorer.pane];
+	if (!cancel && *ExplorerQuery () && explorer.pane == EXPLORER_FILES)
+	{
+		for (size_t i = 0; i < explorer.file_count; ++i)
+			if (!explorer.files[i].folder)
+			{
+				row = (int)i + explorer.world_row;
+				break;
+			}
+	}
+	ChooseExplorerRow (&l, row);
+}
+
+static void ClearFilter (void)
+{
+	editor_text_document_t *filter = ExplorerFilter ();
+	if (filter->text && filter->length && EditorDoc_Replace (filter, 0, filter->length, ""))
+	{
+		explorer.selection[explorer.pane] = explorer.scroll[explorer.pane] = 0;
+		const layout_t l = Layout ();
+		SyncExplorer (&l);
+	}
+}
+
 void EditorScripts_ShowMap (void)
 {
 	ws.match_count = 0;
 	ws.dragging = ws.active = false;
+	explorer.focused = explorer.filtering = false;
 	Workspace_RefreshInspector ();
 	EditorUI_CancelDrag ();
 }
@@ -109,6 +291,7 @@ static void CloseTab (void)
 	if (!t)
 		return;
 	ws.match_count = 0;
+	explorer.outline_stale = true;
 	ws.message[0] = 0;
 	if (t->is_new || EditorDoc_Dirty (&t->doc))
 		ws.prompt = SCRIPT_CLOSE;
@@ -122,6 +305,7 @@ static void Prompt (script_prompt_t mode)
 {
 	ws.match_count = 0;
 	ws.dragging = false;
+	explorer.filtering = false;
 	EditorDoc_Free (&ws.field);
 	const char *start = mode == SCRIPT_PROJECT ? "src/progs.src" : "scripts/";
 	if (!EditorDoc_Init (&ws.field, start))
@@ -145,8 +329,12 @@ static void Confirm (bool discard)
 		if (!*ws.field.text || !Workspace_Project (ws.field.text, false))
 			return;
 	}
-	else if (!Workspace_Open (ws.field.text, true))
-		return;
+	else
+	{
+		if (!Workspace_Open (ws.field.text, true))
+			return;
+		explorer.focused = false;
+	}
 	ws.prompt = SCRIPT_NONE;
 	Reveal ();
 }
@@ -155,6 +343,14 @@ static void Changed (bool complete)
 	ws.match_count = 0;
 	if (ws.prompt)
 		return;
+	if (explorer.filtering)
+	{
+		explorer.selection[explorer.pane] = explorer.scroll[explorer.pane] = 0;
+		const layout_t l = Layout ();
+		SyncExplorer (&l);
+		return;
+	}
+	explorer.outline_stale = true;
 	Workspace_Edited ();
 	if (complete)
 		Workspace_Complete (false);
@@ -164,16 +360,24 @@ static editor_text_document_t *FocusedDocument (void)
 {
 	if (ws.prompt)
 		return ws.prompt == SCRIPT_CLOSE ? NULL : &ws.field;
+	if (explorer.filtering)
+		return ExplorerFilter ();
+	if (explorer.focused)
+		return NULL;
 	return Workspace_Tab () ? &Workspace_Tab ()->doc : NULL;
+}
+qboolean EditorScripts_WantsText (void)
+{
+	return ws.prompt != SCRIPT_NONE || FocusedDocument () != NULL;
 }
 static void Insert (const char *text, bool complete)
 {
 	editor_text_document_t *d = FocusedDocument ();
 	if (!d || !text)
 		return;
-	if (ws.prompt && (strpbrk (text, "\r\n") || d->length + strlen (text) - (q_max (d->cursor, d->anchor) - q_min (d->cursor, d->anchor)) >= MAX_OSPATH))
+	if ((ws.prompt || explorer.filtering) && (strpbrk (text, "\r\n") || d->length + strlen (text) - (q_max (d->cursor, d->anchor) - q_min (d->cursor, d->anchor)) >= MAX_OSPATH))
 	{
-		EditorScripts_Status ("Enter a single path");
+		EditorScripts_Status (explorer.filtering ? "Enter a short, single-line filter" : "Enter a single path");
 		return;
 	}
 	if (EditorDoc_Replace (d, q_min (d->anchor, d->cursor), q_max (d->anchor, d->cursor), text))
@@ -285,7 +489,7 @@ static void EditKey (editor_text_document_t *d, int key, bool ctrl, bool shift)
 			Insert ("", key == K_BACKSPACE);
 		return;
 	case K_TAB:
-		if (!ws.prompt)
+		if (!ws.prompt && !explorer.filtering)
 			Insert ("\t", false);
 		return;
 	case K_ENTER:
@@ -313,7 +517,7 @@ static void EditKey (editor_text_document_t *d, int key, bool ctrl, bool shift)
 	}
 	if (motion >= 0)
 		EditorDoc_Move (d, motion, shift, ctrl);
-	if (!ws.prompt)
+	if (!ws.prompt && !explorer.filtering)
 		Reveal ();
 }
 static void Choice (int delta)
@@ -325,14 +529,114 @@ static void Play (void)
 {
 	ws.match_count = 0;
 	ws.dragging = false;
+	explorer.filtering = false;
+	explorer.outline_stale = true;
 	Editor_ToggleKey (true);
 }
+
+static const script_explorer_row_t *ExplorerFile (int row)
+{
+	row -= explorer.world_row;
+	return row >= 0 && (size_t)row < explorer.file_count ? &explorer.files[row] : NULL;
+}
+
+static void NavigateFolder (const layout_t *l, int row, bool enter);
+static void ActivateExplorerRow (const layout_t *l, int row)
+{
+	if (row < 0 || row >= ExplorerCount ())
+		return;
+	ChooseExplorerRow (l, row);
+	if (explorer.pane == EXPLORER_OUTLINE)
+	{
+		script_tab_t *tab = Workspace_Tab ();
+		if (!tab)
+			return;
+		const editor_outline_symbol_t *symbol = &explorer.symbols[row];
+		tab->doc.cursor = tab->doc.anchor = symbol->offset;
+		tab->doc.vertical = false;
+		size_t line;
+		EditorDoc_Position (&tab->doc, symbol->offset, &line, NULL);
+		tab->top = CLAMP (0, (int)line - l->rows / 3, q_max (0, (int)EditorDoc_Lines (&tab->doc) - l->rows));
+		tab->left = 0;
+		Reveal ();
+		return;
+	}
+	const script_explorer_row_t *file = ExplorerFile (row);
+	if (file && file->folder)
+	{
+		if (*ExplorerQuery ())
+			NavigateFolder (l, row, true);
+		else
+		{
+			Workspace_ToggleFolder (file);
+			SyncExplorer (l);
+		}
+	}
+	else if (Workspace_Open (file ? file->path : Workspace_World (), false))
+	{
+		explorer.outline_stale = true;
+		Reveal ();
+	}
+}
+
+static void NavigateFolder (const layout_t *l, int row, bool enter)
+{
+	const script_explorer_row_t *file = ExplorerFile (row);
+	if (!file)
+		return;
+	if (file->folder && file->expanded != enter && !*ExplorerQuery ())
+	{
+		Workspace_ToggleFolder (file);
+		SyncExplorer (l);
+		return;
+	}
+	if (enter)
+	{
+		const script_explorer_row_t *child = ExplorerFile (row + 1);
+		if (file->folder && file->expanded && child && child->depth > file->depth)
+			ChooseExplorerRow (l, row + 1);
+		return;
+	}
+	for (int i = row - 1; i >= (int)explorer.world_row; --i)
+	{
+		const script_explorer_row_t *parent = ExplorerFile (i);
+		if (parent && parent->folder && parent->depth < file->depth)
+		{
+			ChooseExplorerRow (l, i);
+			return;
+		}
+	}
+}
+
+static void ExplorerKey (int key)
+{
+	const layout_t l = Layout ();
+	SyncExplorer (&l);
+	const int row = explorer.selection[explorer.pane];
+	switch (key)
+	{
+	case K_UPARROW: ChooseExplorerRow (&l, row - 1); break;
+	case K_DOWNARROW: ChooseExplorerRow (&l, row + 1); break;
+	case K_PGUP: ChooseExplorerRow (&l, row - l.explorer_rows); break;
+	case K_PGDN: ChooseExplorerRow (&l, row + l.explorer_rows); break;
+	case K_HOME: ChooseExplorerRow (&l, 0); break;
+	case K_END: ChooseExplorerRow (&l, ExplorerCount () - 1); break;
+	case K_ENTER:
+	case K_KP_ENTER: ActivateExplorerRow (&l, row); break;
+	case K_LEFTARROW:
+	case K_RIGHTARROW:
+		if (explorer.pane == EXPLORER_FILES)
+			NavigateFolder (&l, row, key == K_RIGHTARROW);
+		break;
+	}
+}
+
 static void Mouse (bool shift);
 void		EditorScripts_Key (int key, qboolean down, qboolean ctrl, qboolean shift)
 {
 	if (!down)
 	{
-		if (key == K_MOUSE1)
+		if (key == K_MOUSE1 || key == K_RTRIGGER)
 			ws.dragging = false;
 		return;
 	}
@@ -348,10 +652,19 @@ void		EditorScripts_Key (int key, qboolean down, qboolean ctrl, qboolean shift)
 		Cbuf_AddText ("screenshot\n");
 		return;
 	}
-	if (key == K_MOUSE1)
+	if (key == K_MOUSE1 || key == K_RTRIGGER)
 	{
 		Mouse (shift);
 		return;
+	}
+	if (key == K_ABUTTON)
+		key = K_ENTER;
+	else if (key == K_BBUTTON)
+		key = K_ESCAPE;
+	else if (key >= K_DPAD_UP && key <= K_DPAD_RIGHT)
+	{
+		static const int arrows[] = {K_UPARROW, K_DOWNARROW, K_LEFTARROW, K_RIGHTARROW};
+		key = arrows[key - K_DPAD_UP];
 	}
 	if (ws.prompt)
 	{
@@ -380,10 +693,49 @@ void		EditorScripts_Key (int key, qboolean down, qboolean ctrl, qboolean shift)
 		EditorScripts_ShowMap ();
 		return;
 	}
+	if (key == K_LSHOULDER || key == K_RSHOULDER)
+	{
+		FocusPane (key == K_LSHOULDER ? EXPLORER_FILES : EXPLORER_OUTLINE);
+		return;
+	}
+	if (key == K_XBUTTON || (ctrl && key == 'f'))
+	{
+		StartFilter ();
+		return;
+	}
+	if (key == K_F6)
+	{
+		if (!explorer.focused)
+			FocusPane (explorer.pane);
+		else
+		{
+			if (explorer.filtering)
+				StopFilter (false);
+			explorer.focused = false;
+		}
+		return;
+	}
+	if (explorer.filtering && key != K_MWHEELUP && key != K_MWHEELDOWN)
+	{
+		if (key == K_ESCAPE)
+			StopFilter (true);
+		else if (key == K_ENTER || key == K_KP_ENTER || key == K_TAB)
+			StopFilter (false);
+		else
+			EditKey (ExplorerFilter (), key, ctrl, shift);
+		return;
+	}
+	if (key == K_YBUTTON && explorer.focused && explorer.pane == EXPLORER_FILES)
+	{
+		Prompt (SCRIPT_PROJECT);
+		return;
+	}
 	if (key == K_ESCAPE)
 	{
 		if (ws.match_count)
 			ws.match_count = 0;
+		else if (explorer.focused && Workspace_Tab ())
+			explorer.focused = false;
 		else
 			EditorScripts_ShowMap ();
 		return;
@@ -394,8 +746,9 @@ void		EditorScripts_Key (int key, qboolean down, qboolean ctrl, qboolean shift)
 		layout_t l = Layout ();
 		if (ws.mx < l.side)
 		{
-			int count = (int)ws.script_count + (ws.custom ? (int)ws.project.count : 0) + 4;
-			ws.tree_scroll = CLAMP (0, ws.tree_scroll + delta * 3, q_max (0, count - (l.h - TREE - FOOT) / ITEM));
+			SyncExplorer (&l);
+			int *scroll = &explorer.scroll[explorer.pane];
+			*scroll = CLAMP (0, *scroll + delta * 3, q_max (0, ExplorerCount () - l.explorer_rows));
 		}
 		else if (ws.match_count)
 			Choice (delta);
@@ -425,10 +778,16 @@ void		EditorScripts_Key (int key, qboolean down, qboolean ctrl, qboolean shift)
 				SelectTab ((ws.selected + (shift ? -1 : 1) + ws.count) % ws.count);
 			return;
 		case K_SPACE:
+			explorer.focused = false;
 			Workspace_Complete (true);
 			Reveal ();
 			return;
 		}
+	}
+	if (explorer.focused)
+	{
+		ExplorerKey (key);
+		return;
 	}
 	if (ws.match_count)
 	{
@@ -475,6 +834,8 @@ static void Pointer (void)
 }
 void EditorScripts_Frame (void)
 {
+	const layout_t l = Layout ();
+	SyncExplorer (&l);
 	if (key_dest != key_game || !SDL_GetKeyboardFocus ())
 	{
 		ws.dragging = false;
@@ -483,13 +844,9 @@ void EditorScripts_Frame (void)
 	int x = ws.mx, y = ws.my;
 	Pointer ();
 	if (ws.dragging && (ws.mx != x || ws.my != y))
-	{
-		layout_t l = Layout ();
 		PositionMouse (&l, true);
-	}
 	if (ws.count)
 	{
-		layout_t l = Layout ();
 		ws.first_tab = Follow (ws.first_tab, ws.selected, l.visible_tabs);
 		if (ws.match_count)
 			Reveal ();
@@ -499,34 +856,51 @@ static bool Over (int x, int y, int width, int height)
 {
 	return ws.mx >= x && ws.mx < x + width && ws.my >= y && ws.my < y + height;
 }
-static const char *TreeItem (int index, bool *heading)
+static void ExplorerMouse (const layout_t *l, bool shift)
 {
-	*heading = true;
-	if (index == 0)
-		return "WORLD SCRIPT";
-	if (index == 1)
+	const int half = (l->side - 22) / 2;
+	if (Over (8, PANE_TABS, half, 29))
+		FocusPane (EXPLORER_FILES);
+	else if (Over (14 + half, PANE_TABS, half, 29))
+		FocusPane (EXPLORER_OUTLINE);
+	else if (Over (l->side - 33, FILTER_Y, 25, FILTER_H) && *ExplorerQuery ())
 	{
-		*heading = false;
-		return *Workspace_World () ? Workspace_World () : "Choose a .qs file";
+		explorer.focused = true;
+		ClearFilter ();
 	}
-	if (index == 2)
+	else if (Over (8, FILTER_Y, l->side - 16, FILTER_H))
 	{
-		*heading = false;
-		return "+ Open script...";
+		const bool was_filtering = explorer.filtering;
+		StartFilter ();
+		if (was_filtering)
+		{
+			editor_text_document_t *doc = ExplorerFilter ();
+			size_t col;
+			EditorDoc_Position (doc, doc->cursor, NULL, &col);
+			const int cols = q_max (1, (l->side - 50) / CELL);
+			const int left = q_max (0, (int)col - cols + 1);
+			doc->cursor = EditorDoc_Offset (doc, 0, left + q_max (0, (ws.mx - 14 + CELL / 2) / CELL));
+			if (!shift)
+				doc->anchor = doc->cursor;
+		}
 	}
-	index -= 3;
-	if (index < (int)ws.script_count)
+	else if (Over (0, TREE, l->side, l->explorer_rows * ITEM))
 	{
-		*heading = false;
-		return ws.scripts[index];
+		explorer.focused = true;
+		explorer.filtering = false;
+		SyncExplorer (l);
+		ActivateExplorerRow (l, explorer.scroll[explorer.pane] + (ws.my - TREE) / ITEM);
 	}
-	index -= (int)ws.script_count;
-	if (!index)
-		return ws.custom ? "QUAKEC" : "QUAKEC  /  BUNDLED";
-	if (!ws.custom || index > (int)ws.project.count)
-		return NULL;
-	*heading = false;
-	return ws.project.files[index - 1];
+	else if (explorer.pane == EXPLORER_FILES)
+	{
+		const int project = l->explorer_bottom + 42;
+		if (Over (8, project + 17, half, 24))
+			Workspace_Project (NULL, true);
+		else if (Over (14 + half, project + 17, half, 24))
+			Prompt (SCRIPT_PROJECT);
+		else if (ws.custom && Over (8, project + 41, l->side - 16, 20))
+			Workspace_Project ("", false);
+	}
 }
 static void HitDiagnostic (void)
 {
@@ -539,6 +913,7 @@ static void HitDiagnostic (void)
 	int line = atoi (p);
 	if (line > 0 && Workspace_Open (name, false))
 	{
+		explorer.focused = explorer.filtering = false;
 		editor_text_document_t *d = &Workspace_Tab ()->doc;
 		d->anchor = d->cursor = EditorDoc_Offset (d, line - 1, 0);
 		Reveal ();
@@ -604,30 +979,10 @@ static void Mouse (bool shift)
 	}
 	if (ws.mx < l.side)
 	{
-		int split = (l.side - 22) / 2;
-		if (Over (8, 72, split, 26))
-			Workspace_Project (NULL, true);
-		else if (Over (14 + split, 72, split, 26))
-			Prompt (SCRIPT_PROJECT);
-		else if (ws.custom && Over (8, 99, l.side - 16, 24))
-			Workspace_Project ("", false);
-		else if (ws.my >= TREE)
-		{
-			bool		heading;
-			int			i = (ws.my - TREE) / ITEM + ws.tree_scroll;
-			const char *item = TreeItem (i, &heading);
-			if (i == 2)
-				Prompt (SCRIPT_FILE);
-			else if (item && !heading)
-			{
-				if (i == 1 && !*Workspace_World ())
-					Prompt (SCRIPT_FILE);
-				else if (Workspace_Open (item, i == 1))
-					Reveal ();
-			}
-		}
+		ExplorerMouse (&l, shift);
 		return;
 	}
+	explorer.focused = explorer.filtering = false;
 	if (ws.my < BAR + TABS)
 	{
 		if (ws.mx >= l.w - 56)
@@ -806,7 +1161,7 @@ static void DrawDocument (painter_t p, const layout_t *l, script_tab_t *t)
 			Rect (p, l->x + left * CELL, y, (right - left) * CELL, ROW, SELECT);
 		}
 		DrawRun (p, l->x, y + 1, l->cols, d->text + start, end - start, t->left, true);
-		if (line == l->line && !ws.prompt)
+		if (line == l->line && !ws.prompt && !explorer.focused)
 			Rect (p, l->cx, y + 1, 2, ROW - 2, GOLD);
 	}
 	int lines = (int)EditorDoc_Lines (d);
@@ -814,6 +1169,102 @@ static void DrawDocument (painter_t p, const layout_t *l, script_tab_t *t)
 	{
 		int height = l->rows * ROW, thumb = q_max (12, height * l->rows / lines);
 		Rect (p, l->w - 7, l->y + (int)((double)(height - thumb) * t->top / (lines - l->rows)), 4, thumb, HOVER);
+	}
+}
+
+static void DrawExplorer (painter_t p, const layout_t *l, const script_tab_t *tab)
+{
+	const int side = l->side, half = (side - 22) / 2;
+	const bool files = explorer.pane == EXPLORER_FILES;
+	const char *query = ExplorerQuery ();
+	Rect (p, 0, BAR, side, l->h - BAR, PANEL);
+	Rect (p, side - 1, BAR, 1, l->h - BAR, EDGE);
+	Button (p, 8, PANE_TABS, half, 29, "Files", files ? GOLD : SOFT);
+	Button (p, 14 + half, PANE_TABS, half, 29, "Outline", files ? SOFT : GOLD);
+	Rect (p, files ? 8 : 14 + half, PANE_TABS + 27, half, 2, GOLD);
+
+	Rect (p, 8, FILTER_Y, side - 16, FILTER_H, BG);
+	Rect (p, 8, FILTER_Y + FILTER_H - 1, side - 16, 1, explorer.filtering ? GOLD : EDGE);
+	if (explorer.filtering)
+	{
+		const editor_text_document_t *d = ExplorerFilter ();
+		const int cols = q_max (1, (side - 50) / CELL);
+		size_t cursor, anchor;
+		EditorDoc_Position (d, d->cursor, NULL, &cursor);
+		EditorDoc_Position (d, d->anchor, NULL, &anchor);
+		const int left = q_max (0, (int)cursor - cols + 1);
+		const int a = CLAMP (0, (int)q_min (anchor, cursor) - left, cols);
+		const int b = CLAMP (0, (int)q_max (anchor, cursor) - left, cols);
+		Rect (p, 14 + a * CELL, FILTER_Y + 4, (b - a) * CELL, 20, SELECT);
+		DrawRun (p, 14, FILTER_Y + 6, cols, d->text, d->length, left, false);
+		Rect (p, 14 + ((int)cursor - left) * CELL, FILTER_Y + 4, 2, 20, GOLD);
+	}
+	else
+		Label (p, 14, FILTER_Y + 5, side - (*query ? 51 : 25), *query ? INK : DIM,
+			*query ? query : files ? "Filter files" : "Filter symbols");
+	if (*query)
+		Button (p, side - 33, FILTER_Y + 2, 23, FILTER_H - 4, "x", SOFT);
+
+	const int count = ExplorerCount (), first = explorer.scroll[explorer.pane];
+	if (!count)
+		Label (p, 14, TREE + 5, side - 26, SOFT, *query ? "No matches" :
+			files ? "No project files" : tab ? "No declarations" : "Open a source file");
+	for (int i = 0; i < l->explorer_rows && first + i < count; ++i)
+	{
+		const int row = first + i, y = TREE + i * ITEM;
+		const bool focused = explorer.focused && row == explorer.selection[explorer.pane];
+		const script_explorer_row_t *file = files ? ExplorerFile (row) : NULL;
+		bool current = false;
+		if (tab && files && (!file || !file->folder))
+		{
+			const char *path = file ? file->path : Workspace_World ();
+			current = tab->world_language != (file && file->quakec) && !strcmp (path, tab->relative);
+		}
+		if (focused || current || Over (0, y, side, ITEM))
+			Rect (p, 0, y, side - 1, ITEM, focused || current ? SELECT : SURFACE);
+		if (focused)
+			Rect (p, 0, y, 3, ITEM, GOLD);
+
+		if (file)
+		{
+			int x = 12 + 13 * q_min (file->depth, (side - 90) / 13);
+			if (file->folder)
+				Label (p, x, y + 4, 12, GOLD, file->expanded ? "v" : ">");
+			Label (p, x + 14, y + 4, side - x - 23, file->folder ? BLUE : current ? INK : SOFT, file->name);
+		}
+		else if (files)
+		{
+			const char *name = strrchr (Workspace_World (), '/');
+			char label[MAX_OSPATH + 8];
+			q_snprintf (label, sizeof (label), "World  %s", name ? name + 1 : Workspace_World ());
+			Label (p, 12, y + 4, side - 23, GREEN, label);
+		}
+		else
+		{
+			const editor_outline_symbol_t *symbol = &explorer.symbols[row];
+			const int width = (int)(Draw_UITextWidth (symbol->name, strlen (symbol->name), 13 * p.s) / p.s);
+			Label (p, 12, y + 4, side - 23, INK, symbol->name);
+			Label (p, 20 + width, y + 4, side - width - 30, BLUE, symbol->kind);
+		}
+	}
+	if (count > l->explorer_rows)
+	{
+		const int height = l->explorer_rows * ITEM, thumb = q_max (12, height * l->explorer_rows / count);
+		Rect (p, side - 4, TREE + (int)((double)(height - thumb) * first / (count - l->explorer_rows)), 2, thumb, HOVER);
+	}
+	Rect (p, 8, l->explorer_bottom, side - 16, 1, EDGE);
+	Label (p, 12, l->explorer_bottom + 4, side - 22, SOFT,
+		explorer.filtering ? "A Apply   B Cancel" : "LB Files   RB Outline");
+	Label (p, 12, l->explorer_bottom + 22, side - 22, SOFT,
+		explorer.filtering ? "Enter Apply   Esc Cancel" : files ? "A Open   X Filter" : "A Jump   X Filter");
+	if (files)
+	{
+		const int project = l->explorer_bottom + 42;
+		Label (p, 12, project, side - 22, INK, "QuakeC project");
+		Button (p, 8, project + 17, half, 24, "New", INK);
+		Button (p, 14 + half, project + 17, half, 24, "Open...", INK);
+		if (ws.custom)
+			Label (p, 12, project + 42, side - 22, Over (8, project + 41, side - 16, 20) ? GOLD : SOFT, "Use bundled instead");
 	}
 }
 static void DrawChoices (painter_t p, const layout_t *l)
@@ -916,25 +1367,7 @@ void EditorScripts_Draw (cb_context_t *cbx)
 	}
 	Button (p, w - 104, 5, 96, 30, "Play   F9", GREEN);
 
-	Rect (p, 0, BAR, side, h - BAR, PANEL);
-	Rect (p, side - 1, BAR, 1, h - BAR, EDGE);
-	Label (p, 12, 47, side - 22, INK, "QuakeC project");
-	int split = (side - 22) / 2;
-	Button (p, 8, 72, split, 26, "New", INK);
-	Button (p, 14 + split, 72, split, 26, "Open...", INK);
-	if (ws.custom)
-		Label (p, 12, 102, side - 18, Over (8, 99, side - 16, 24) ? GOLD : SOFT, "Use bundled instead");
-	for (int i = 0, y = TREE; y + ITEM <= h - FOOT; i++, y += ITEM)
-	{
-		bool		heading;
-		const char *text = TreeItem (ws.tree_scroll + i, &heading);
-		if (!text)
-			break;
-		bool current = tab && !heading && !strcmp (tab->relative, text);
-		if (current || (!heading && Over (0, y, side, ITEM)))
-			Rect (p, 0, y, side - 1, ITEM, current ? SELECT : SURFACE);
-		Label (p, heading ? 12 : 20, y + 4, side - (heading ? 16 : 24), heading ? DIM : current ? INK : SOFT, text);
-	}
+	DrawExplorer (p, &l, tab);
 
 	Rect (p, side, BAR, w - side, TABS, 0x191e26);
 	for (int i = 0; i < l.visible_tabs && ws.first_tab + i < ws.count; i++)
