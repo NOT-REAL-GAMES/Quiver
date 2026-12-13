@@ -1,0 +1,5 @@
+{"version":2,"nodes":[
+{"id":2,"name":"door_hinged","parent":0,"components":[{"type":"Transform","origin":[-76,1248,48],"angles":[0,0,0],"scale":1},{"type":"Interactable","kind":"grab","prompt":"Open","strength":1},{"type":"PhysicsJoint","joint":"revolute","axis":[0,0,1],"anchor":[0,0,0],"limits":[0,90],"enableLimit":true,"mass":1,"damping":0,"stopPlayer":"limits"},{"type":"Model","path":"","mins":[0,-4,-52],"maxs":[56,4,52]},{"type":"Geometry","ref":"brush"}]},
+{"id":3,"name":"door_lock","parent":2,"components":[{"type":"Transform","origin":[-32,1240,42],"angles":[0,90,0],"scale":1},{"type":"Model","path":"progs/quaddama.mdl","mins":[-2.81472874,-14.4734926,0.150637373],"maxs":[2.99247837,14.5575914,38.412529]},{"type":"ShootablePadlock","door":"door_hinged","hit_mins":[-15,-3,0],"hit_maxs":[15,3,39]}]},
+{"id":4,"name":"hev","parent":0,"components":[{"type":"Transform","origin":[-48,1504,-16],"angles":[0,270,0],"scale":12},{"type":"Model","path":"progs/hev.md5mesh","mins":[-1.46654475,-5.09426308,-2.97421199e-10],"maxs":[1.74814701,5.09426308,9.30607319]}]}
+]}
